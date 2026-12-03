@@ -334,25 +334,33 @@ function buildText(c, to){
 }
 
 /* ---- Teamsへ（携帯の共有メニュー） ---- */
-async function shareCard(c, who, to){
+// 共有メニューは「ボタンを押した直後」でないと開けない。
+// 前はコピー（await）を先にしていたため、その間に押した扱いが切れて共有が止まることがあった。
+// 今は共有を先に呼び、コピーは同時に裏で行う。
+function shareCard(c, who, to){
   const text = buildText(c, to);
-  try{ if (navigator.clipboard) await navigator.clipboard.writeText(text); }catch(e){}
+  const copy = () => { try{ if (navigator.clipboard) navigator.clipboard.writeText(text).catch(()=>{}); }catch(e){} };
+  if (!navigator.share){
+    copy(); showMsg("このブラウザでは共有が使えません。文をコピーしたので、Teamsに貼り付けてください", "ng"); return;
+  }
   const files = c.photos.map(p => new File([p.blob], p.name, {type:"image/jpeg"}));
   let data = {text};
   if (files.length){
-    if (navigator.canShare && navigator.canShare({files})) data = {files, text};
+    if (navigator.canShare && navigator.canShare({files, text})) data = {files, text};
+    else if (navigator.canShare && navigator.canShare({files})) data = {files};
     else showMsg("この携帯では写真を一緒に共有できないので、文だけ送ります", "ng");
   }
-  if (!navigator.share){
-    showMsg("このブラウザでは共有が使えません。文をコピーしたので、Teamsに貼り付けてください", "ng"); return;
-  }
-  try{
-    await navigator.share(data);
+  let p;
+  try{ p = navigator.share(data); }catch(e){ p = Promise.reject(e); }
+  copy();
+  p.then(()=>{
     c.sent = {to: who + "（" + to + "）", at: Date.now()}; dbPut(c); render();
     showMsg("Teamsで送り先を選んで送信してください。文が消えていたら、入力欄に貼り付けてください（コピー済み）", "ok");
-  }catch(e){
-    if (e.name !== "AbortError") showMsg("共有できませんでした：" + (e.message || e.name), "ng");
-  }
+  }).catch(e=>{
+    if (e && e.name === "AbortError") return;
+    if (e && e.name === "NotAllowedError") showMsg("共有を開けませんでした。もう一度ボタンを押してください（文はコピー済みなので、Teamsに貼り付けても送れます）", "ng");
+    else showMsg("共有できませんでした：" + ((e && (e.message || e.name)) || "不明") + "（文はコピー済み）", "ng");
+  });
 }
 
 /* ---- 写真 ---- */
