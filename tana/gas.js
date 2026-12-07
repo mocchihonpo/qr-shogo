@@ -209,6 +209,7 @@ function doPost(e) {
       const photo = p.keepPhoto ? savePhoto_(p.data, p.tan, p.dan) : '';
       return out_({ ok: true, items: enrich_(codes), photo: photo });
     }
+    if (p.action === 'keep') return out_({ ok: true, photo: savePhoto_(p.data, p.tan, p.dan) });   // 写真だけ残す（入荷品カメラ・移送品あんないの「棚に置く」）
     if (p.action === 'save') return out_(Object.assign({ ok: true }, saveItems_(p)));
     if (p.action === 'photo') return out_(Object.assign({ ok: true }, savePhotoRow_(p)));
     if (p.action === 'out') return out_({ ok: true, n: markOut_(p.mnos) });

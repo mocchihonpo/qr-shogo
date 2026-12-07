@@ -76,6 +76,8 @@ h2{font-size:14px;margin:6px 0 0;color:var(--muted)}
 .send{display:flex;gap:6px;flex-wrap:wrap}
 .send .tanaLink{display:flex;align-items:center;justify-content:center;min-height:42px;padding:0 12px;border-radius:10px;border:1.5px solid #c77700;color:#ffcc80;font-weight:700;text-decoration:none;flex:1 1 100%}
 .send button{flex:1;background:var(--teams);border-color:var(--teams);color:#fff;min-height:46px;font-size:14px}
+.send .oku{flex:1 1 100%;min-height:48px;background:#1b4e7a;border-color:#3d78ad;color:#fff}
+.placedmark{font-size:12px;font-weight:700;background:#1b4e7a;border-radius:999px;padding:2px 10px;align-self:flex-start}
 .sentmark{font-size:12px;font-weight:700;background:var(--ok);border-radius:999px;padding:2px 10px;align-self:flex-start}
 .empty{color:var(--muted);text-align:center;padding:16px 8px;font-size:14px}
 /* 照合する品物の範囲 */
@@ -132,9 +134,9 @@ nav button.on{background:var(--accent);color:var(--accent-fg)}
       <input id="manualIn" placeholder="マシンNoを手で入力（例 KKN-A9886）" autocomplete="off" autocapitalize="characters" spellcheck="false">
       <button>追加</button>
     </form>
-    <label class="pick" id="ocrPick" style="background:var(--accent);color:var(--accent-fg);border-color:var(--accent);min-height:52px">🔤 写真でマシンNoを読む（トナミ便など）<input type="file" id="ocrPhoto" accept="image/*" capture="environment"></label>
-    <p class="note" style="margin-top:-4px">荷札のマシンNo（例 KKN-A9886）が大きく写るように撮ってください。読めた品物の案内に、その写真も付きます。</p>
-    <label class="pick">📷 写真だけで案内を作る（読めないとき）<input type="file" id="photoOnly" accept="image/*" capture="environment"></label>
+    <label class="pick" id="ocrPick" style="background:var(--accent);color:var(--accent-fg);border-color:var(--accent);min-height:52px">🔤 写真でマシンNoを読む（どの便でも）<input type="file" id="ocrPhoto" accept="image/*" capture="environment"></label>
+    <p class="note" style="margin-top:-4px">荷札や箱のマシンNo（例 KKN-A9886）が写るように撮ってください。トナミ便・県小型・ほかの運送会社、どれでも同じです。写真は案内に付いて、棚に置くときに棚在庫にも残ります。</p>
+    <label class="pick">📷 写真だけで残す（マシンNoが無い・読めないとき。伝票の写真でOK）<input type="file" id="photoOnly" accept="image/*" capture="environment"></label>
     <div class="msg" id="msg" hidden></div>
     <h2 id="cardsTitle">送る案内</h2>
     <div id="cards" class="view"></div>
@@ -177,8 +179,8 @@ nav button.on{background:var(--accent);color:var(--accent-fg)}
     <textarea id="tmpl" spellcheck="false" style="font-family:var(--f-ui);font-size:14px"></textarea>
     <div class="row"><button id="saveTmpl">文を保存</button><button id="resetTmpl">元に戻す</button></div>
 
-    <button id="clearSent">送った案内をこの携帯から消す</button>
-    <p class="note">送った案内は2日間残り、それより古いものは自動で消えます。写真はこの携帯の中だけに置き、どこにも保存しません。</p>
+    <button id="clearSent">棚に置いて送った案内をこの携帯から消す</button>
+    <p class="note">案内は、棚に置くまでこの携帯に残ります。棚に置いて送ったものは、2日たつと自動で消えます。写真は「棚に置く」ときに棚在庫（Drive）にも残ります。</p>
   </section>
 </main>
 <nav>
@@ -188,6 +190,7 @@ nav button.on{background:var(--accent);color:var(--accent-fg)}
 </nav>
 <div class="zoom" id="zoom" hidden><img alt="拡大した写真"></div>
 
+<script src="../common/tana-oku.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
@@ -281,12 +284,13 @@ function handle(code, fromCam){
   const already = [...CARDS.values()].find(c => !c.sent && c.items.some(same));
   if (already){ beep("dup"); vib(60); status("var(--warn)", "もう入っています", `${it ? it.code : code}　${whoLine(already.tan)}`); say("もう読みました"); return; }
   if (!it){
-    beep("ng"); vib([200,80,200]);
+    // データに無い番号でも止めない。照合の結果（データなし）は品物に印として残し、担当者は棚のQRで決める
+    beep("dup"); vib(80);
     const c = openCardFor("") || newCard("");
-    c.items.push({code, kata:"", qty:"", cust:"", order:"", shiwake:"", day:"", iso:false, got:Date.now()});
+    c.items.push({code, kata:"", qty:"", cust:"", order:"", shiwake:"", day:"", iso:false, got:Date.now(), nodata:true});
     dbPut(c); render();
-    status("var(--ng)", "データにありません", `${code}　「担当者不明」の案内に入れました。担当者番号を入れてください`);
-    say("データにありません。担当者不明に入れました");
+    status("var(--idle)", `読みました：${code}`, "担当者は、棚に置くときに棚のQRで決まります");
+    say("読みました");
     return;
   }
   const c = openCardFor(it.tan) || newCard(it.tan);
@@ -313,7 +317,7 @@ const dTxt = n => n ? `${Math.floor(n/100)%100}/${n%100}` : "";
 const gotDay = x => x.got ? ymdNum(new Date(x.got)) : 0;
 
 function whoLine(tan){
-  if (!tan) return "担当者不明";
+  if (!tan) return "担当者は棚のQRで決める";
   const p = PEOPLE.get(tan);
   if (!p) return `担当 ${tan}`;
   return `${san(p.name) || "担当 "+tan}${p.asst ? "（アシスタント " + san(p.asst) + "）" : ""}`;
@@ -397,8 +401,9 @@ function render(){
     const p = PEOPLE.get(c.tan) || {};
     const el = document.createElement("div"); el.className = "card" + (c.sent ? " sent" : "");
     el.innerHTML = `
-      <div class="who"><b>${esc(c.tan ? (san(p.name) || "担当 " + c.tan) : "担当者不明")}<small>${esc(p.asst ? "アシスタント " + san(p.asst) : (c.tan && !p.name ? "担当者表に無い番号です" : ""))}</small></b>
+      <div class="who"><b>${esc(c.tan ? (san(p.name) || "担当 " + c.tan) : "担当者は棚のQRで決める")}<small>${esc(p.asst ? "アシスタント " + san(p.asst) : (c.tan && !p.name ? "担当者表に無い番号です" : ""))}</small></b>
         <input class="tan" value="${esc(c.tan)}" placeholder="担当者番号" inputmode="numeric" aria-label="担当者番号"></div>
+      ${c.placed ? `<span class="placedmark">🗄 ${esc(c.placed.tan)}${c.placed.name ? " " + esc(c.placed.name) : ""}　${c.placed.dan ? (c.placed.dan==="床" ? "床置き" : esc(c.placed.dan) + "段目") : "段未定"} に置いた</span>` : ""}
       ${c.sent ? `<span class="sentmark">送信済み　${esc(c.sent.to)}　${new Date(c.sent.at).getHours()}:${p2(new Date(c.sent.at).getMinutes())}</span>` : ""}
       <ul class="its"></ul>
       <div class="photos"></div>
@@ -409,7 +414,7 @@ function render(){
     const ul = el.querySelector(".its");
     c.items.forEach((x, i)=>{
       const li = document.createElement("li");
-      li.innerHTML = `<span><span class="m">${esc(x.code)}</span>${x.iso ? "" : ' <span class="s">（移送外）</span>'}<div class="s">${esc([x.kata && x.kata + " ×" + x.qty, x.cust, x.order && "オーダNo " + x.order, x.shiwake].filter(Boolean).join("　") || "データに無い番号")}</div>
+      li.innerHTML = `<span><span class="m">${esc(x.code)}</span>${x.iso || x.nodata ? "" : ' <span class="s">（移送外）</span>'}<div class="s">${esc([x.kata && x.kata + " ×" + x.qty, x.cust, x.order && "オーダNo " + x.order, x.shiwake].filter(Boolean).join("　"))}</div>
         <form class="fix" hidden><input value="${esc(x.code)}" autocapitalize="characters" autocomplete="off" aria-label="正しいマシンNo"><button>直す</button></form></span>
         ${c.sent ? "" : `<button class="ed" aria-label="${esc(x.code)}を直す">✎</button>`}<button class="rm" aria-label="${esc(x.code)}を外す">外す</button>`;
       li.querySelector(".rm").onclick = ()=>{ c.items.splice(i,1); afterEdit(c); };
@@ -438,7 +443,7 @@ function render(){
     const an = el.querySelector(".addno");
     if (an) an.onsubmit = e => { e.preventDefault(); const v = an.querySelector("input").value.trim(); if (v) fixInto(c, v); };
     el.querySelector(".acts input").onchange = e => { const f = [...e.target.files]; e.target.value = ""; if (f.length) addPhotos(c, f); };
-    el.querySelector(".del").onclick = ()=>{ if (!c.sent && !confirm("この案内を消しますか？")) return; CARDS.delete(c.id); dbDel(c.id); render(); };
+    el.querySelector(".del").onclick = ()=>{ if ((!c.sent || !c.placed) && !confirm(c.placed ? "この案内を消しますか？" : "まだ棚に置いていません。この案内を消しますか？")) return; CARDS.delete(c.id); dbDel(c.id); render(); };
     const send = el.querySelector(".send");
     const targets = [];
     if (p.name) targets.push(["担当者", san(p.name)]);
@@ -451,11 +456,11 @@ function render(){
       b.onclick = ()=>{ c.memo = el.querySelector(".memo").value.trim(); shareCard(c, who, to); };
       send.append(b);
     });
-    // 案内したあと、その担当者の棚へ入れる（担当棚カメラで棚のQR→品物を読んで確かめる）
-    if (c.tan && c.items.length){
-      const t = document.createElement("a");
-      t.className = "tanaLink"; t.textContent = "🗄 棚に入れる（担当棚カメラ）";
-      t.href = "../tana/?expect=" + encodeURIComponent(c.tan) + "&items=" + encodeURIComponent(c.items.map(i=>i.code).join(","));
+    // 棚に置く：棚のQR → 段 → 棚在庫（担当棚カメラと同じシート）。担当者は棚のQRで決まる
+    if (c.items.length || c.photos.length){
+      const t = document.createElement("button");
+      t.className = "oku"; t.textContent = c.placed ? "🗄 棚を直す（もう一度置く）" : "🗄 棚に置く（棚のQRを読む）";
+      t.onclick = ()=> placeCard(c);
       send.append(t);
     }
     box.append(el);
@@ -471,6 +476,20 @@ function fixInto(c, code){
     dbPut(target); CARDS.delete(c.id); dbDel(c.id);
   } else if (c.items.length || c.photos.length || c.sent) dbPut(c); else { CARDS.delete(c.id); dbDel(c.id); }
   render();
+}
+function placeCard(c){
+  const p = PEOPLE.get(c.tan) || {};
+  TanaOku.open({
+    title: `移送品　${c.tan ? (san(p.name) || "担当 " + c.tan) + "の案内" : "担当者未定の案内"}`,
+    how: "移送品あんない",
+    mnos: c.items.map(x => ({mno:x.code, tan:x.tan || c.tan || "", note: x.nodata ? "データ照合なし" : ""})),
+    photos: c.photos.map(ph => ph.blob), memo: c.memo, ocr: false,
+    onDone: r => {
+      c.placed = {tan:r.tan, name:r.name ? san(r.name) : "", dan:r.dan, at:Date.now()};
+      if (!c.tan){ c.tan = r.tan; }       // 担当者未定だった案内は、棚の担当者に決まる
+      dbPut(c); render(); showMsg(`棚に置きました（${r.tan}）`, "ok");
+    }
+  });
 }
 function afterEdit(c){ if (!c.items.length && !c.photos.length && !c.sent){ CARDS.delete(c.id); dbDel(c.id); } else dbPut(c); render(); }
 function renderBadge(){
@@ -569,7 +588,7 @@ async function loadData(quiet){
       rows: (j.rows || []).map(r=>{ const o = {}; keep.forEach(k=>{ if (r[k] != null && r[k] !== "") o[k] = r[k]; }); return o; })};
     save("iso.data", DATA);
     const mv = resolveUnknown();
-    if (!quiet) setMsg(`読み込みました（移送 ${(DATA.shukka).filter(isIso).length}件）` + (mv ? `　「担当者不明」から ${mv}件を担当者の案内へ移しました` : ""), "ok");
+    if (!quiet) setMsg(`読み込みました（移送 ${(DATA.shukka).filter(isIso).length}件）` + (mv ? `　「担当者未定」から ${mv}件を担当者の案内へ移しました` : ""), "ok");
   }catch(e){ if (!quiet) setMsg("読み込めませんでした：" + (e.message||e), "ng"); else showMsg("最新のデータを読み込めませんでした（前回のデータで動きます）", "ng"); }
   $("loadBtn").disabled = false; $("loadBtn").textContent = "シートから読み込む";
   renderData(); render();
@@ -594,7 +613,7 @@ function say(text){
     speechSynthesis.speak(u);
   }catch(e){}
 }
-const sayName = tan => { if (!tan) return "担当者不明"; const p = PEOPLE.get(tan); return p && p.name ? san(p.name) : "担当 " + String(tan).split("").join(" "); };
+const sayName = tan => { if (!tan) return "担当者未定"; const p = PEOPLE.get(tan); return p && p.name ? san(p.name) : "担当 " + String(tan).split("").join(" "); };
 function leftCount(){
   const got = new Set(); for (const c of CARDS.values()) for (const x of c.items) got.add(mbase(x.code) || norm(x.code));
   const allDays = [...new Set((DATA.shukka||[]).map(dayOf).filter(Boolean))].sort().reverse();
@@ -751,9 +770,9 @@ async function ocrPhoto(file){
   if (!code) code = cands.find(c => /^[A-Z0-9]{3}-[A-Z][0-9]{4}$/.test(c)) || null;
   lab.firstChild.textContent = keep; ocrBusy = false;
   if (!code){
-    beep("ng"); vib([80,60,80]);
+    beep("dup"); vib(80);
     const c = openCardFor("") || newCard(""); c.photos.push({name: photoName(), blob}); dbPut(c); render();
-    status("var(--ng)", "マシンNoが読めませんでした", "写真は「担当者不明」の案内に入れました。番号を手で入力するか、撮り直してください" + (cands.length ? "（読めた文字：" + cands.slice(0,3).join("、") + "）" : "") + (why ? "（" + why + "）" : ""));
+    status("var(--idle)", "写真で残しました", "マシンNoは読めませんでしたが、写真を案内に入れました。棚に置くときに棚のQRで担当者が決まります" + (cands.length ? "（読めた文字：" + cands.slice(0,3).join("、") + "）" : ""));
     return;
   }
   handle(code, false);
@@ -773,7 +792,7 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = ()=>{
 $("tapStart").onclick = startCam;
 $("manualForm").onsubmit = e => { e.preventDefault(); const v = $("manualIn").value; $("manualIn").value = ""; audio(); handle(cleanCode(v), false); };
 $("ocrPhoto").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) ocrPhoto(f); };
-$("photoOnly").onchange = e => { const f = [...e.target.files]; e.target.value = ""; if (!f.length) return; const c = openCardFor("") || newCard(""); addPhotos(c, f); status("var(--idle)", "写真を「担当者不明」の案内に入れました", "担当者番号を入れると、その人あての案内になります"); };
+$("photoOnly").onchange = e => { const f = [...e.target.files]; e.target.value = ""; if (!f.length) return; const c = openCardFor("") || newCard(""); addPhotos(c, f); status("var(--idle)", "写真で残しました", "棚に置くときに棚のQRで担当者が決まります（番号を入れてもOK）"); };
 $("zoom").onclick = ()=> $("zoom").hidden = true;
 $("voiceOn").checked = VOICE;
 $("voiceOn").onchange = e => { VOICE = e.target.checked; save("iso.voice", VOICE); if (VOICE) say("音声案内をオンにしました"); };
@@ -785,8 +804,8 @@ $("savePeople").onclick = ()=>{ PEOPLE_TXT = $("people").value; save("iso.people
 $("saveTmpl").onclick = ()=>{ TEMPLATE = $("tmpl").value.trim() || TEMPLATE0; save("iso.tmpl", TEMPLATE); $("tmpl").value = TEMPLATE; setMsg("案内の文を保存しました", "ok"); };
 $("resetTmpl").onclick = ()=>{ TEMPLATE = TEMPLATE0; save("iso.tmpl", TEMPLATE); $("tmpl").value = TEMPLATE; setMsg("元の文に戻しました", "ok"); };
 $("clearSent").onclick = ()=>{
-  const s = [...CARDS.values()].filter(c=>c.sent);
-  if (!s.length) return setMsg("送った案内はありません");
+  const s = [...CARDS.values()].filter(c=>c.sent && c.placed);
+  if (!s.length) return setMsg("棚に置いて送った案内はありません（棚に置いていない案内は消しません）");
   if (!confirm(`送った案内 ${s.length}件をこの携帯から消します`)) return;
   s.forEach(c=>{ CARDS.delete(c.id); dbDel(c.id); }); render(); setMsg(`${s.length}件消しました`, "ok");
 };
@@ -798,7 +817,7 @@ $("clearSent").onclick = ()=>{
   db = await openDB();
   const now = Date.now();
   for (const c of await dbAll()){
-    if (c.sent && now - c.sent.at > KEEP_MS){ dbDel(c.id); continue; }
+    if (c.sent && c.placed && now - Math.max(c.sent.at, c.placed.at) > KEEP_MS){ dbDel(c.id); continue; }   // 棚に置いて送ったものだけ、2日で消す
     c.photos = c.photos || []; c.items = c.items || [];
     CARDS.set(c.id, c);
   }

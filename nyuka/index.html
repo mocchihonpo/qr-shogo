@@ -72,6 +72,11 @@ nav button.on{background:var(--accent);color:var(--accent-fg)}
 .zoom{position:fixed;inset:0;background:rgba(0,0,0,.92);display:flex;align-items:center;justify-content:center;z-index:9}
 .zoom[hidden]{display:none}
 .zoom img{max-width:100%;max-height:100%}
+.filt{display:flex;gap:6px}.filt button{flex:1;min-height:40px;font-size:14px}
+.filt button.on{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
+.acts .oku{background:#1b4e7a;border-color:#3d78ad;color:#fff}
+.placed{font-size:12px;font-weight:700;color:#9fe0b4}
+.item.unplaced{border-color:#3d78ad}
 
 /* ページごとの色の目印：上の帯と題名の色 */
 body{box-shadow:inset 0 6px 0 var(--accent)}
@@ -98,6 +103,8 @@ h1{color:var(--accent)}
     <input id="note" placeholder="例：部署違い（冷熱宛て）" autocomplete="off">
     <div class="chips" id="chips"></div>
     <div class="msg" id="msg" hidden></div>
+    <div class="filt" role="group" aria-label="表示する写真"><button data-f="todo" id="fTodo">まだ棚に置いていない</button><button data-f="all" id="fAll">全部</button></div>
+    <p class="note" style="margin:-4px 0 0">担当者が決まったら「🗄 棚に置く」→ 棚のQRを読む → 段を選ぶ。棚に置くまで、写真はこの携帯に残ります。</p>
     <div id="list" class="list"></div>
   </section>
 
@@ -116,13 +123,14 @@ h1{color:var(--accent)}
     <div class="row"><button id="saveSet">保存</button><button id="test">つながるか試す</button></div>
     <div class="msg" id="setMsg" hidden></div>
     <p class="note">Teamsへ送るときは、写真の「Teams」ボタンを押して、出てきた一覧からTeamsを選びます。</p>
-    <p class="note">写真は、送信できたものも2日間はこの携帯の中に残ります（Teamsへ送り直せるように）。それより古いものは自動で消えます。Driveの写真は消えません。</p>
+    <p class="note">棚にまだ置いていない写真は、ずっとこの携帯に残ります。棚に置いた写真は、2日たつと自動で消えます（Driveと棚在庫の写真は消えません）。</p>
+    <p class="note">「棚に置く」の記録先は担当棚カメラと同じ「棚在庫」です。担当棚カメラの設定にURLが入っていれば、そのまま使えます。</p>
     <p class="note">Apps Scriptのコードは <a href="gas.js" target="_blank" rel="noopener">gas.js</a> にあります。</p>
     <div class="lbl" style="margin-top:8px">担当者ボタン（押すとTeamsでその人とのチャットが開きます）</div>
     <div id="peopleEdit" style="display:flex;flex-direction:column;gap:6px"></div>
     <div class="row"><button id="personAdd">＋担当者を追加</button><button id="personSave">担当者を保存</button></div>
     <p class="note">メールアドレスは、その人のTeams（会社）のアドレスです。この携帯の中にだけ保存されます。</p>
-    <button id="clearSent">送信済みの写真をこの携帯から消す</button>
+    <button id="clearSent">棚に置いた写真をこの携帯から消す</button>
   </section>
 </main>
 <nav>
@@ -131,6 +139,7 @@ h1{color:var(--accent)}
 </nav>
 <div class="zoom" id="zoom" hidden><img alt="拡大した写真"></div>
 
+<script src="../common/tana-oku.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const load = (k, d) => { try{ const v = JSON.parse(localStorage.getItem(k)); return v ?? d; }catch(e){ return d; } };
@@ -303,26 +312,34 @@ async function sendTo(it, p){
 let msgT = 0;
 function showMsg(t, cls){ const m = $("msg"); m.hidden = false; m.className = "msg " + (cls||""); m.textContent = t; clearTimeout(msgT); msgT = setTimeout(()=>m.hidden=true, 6000); }
 const ST = {wait:["未送信","wait"], sending:["送信中…","wait"], ok:["Drive済み","ok"], ng:["失敗","ng"]};
+let FILT = load("nyuka.filt", "todo");
+const isTodo = i => !i.placed;
 function render(){
-  const all = [...ITEMS.values()].sort((a,b)=>b.at-a.at);
+  const every = [...ITEMS.values()].sort((a,b)=>b.at-a.at);
+  const todoN = every.filter(isTodo).length;
+  $("fTodo").textContent = `まだ棚に置いていない（${todoN}）`; $("fAll").textContent = `全部（${every.length}）`;
+  $("fTodo").classList.toggle("on", FILT==="todo"); $("fAll").classList.toggle("on", FILT!=="todo");
+  const all = FILT === "todo" ? every.filter(isTodo) : every;
   const wait = all.filter(i=>i.status!=="ok").length, ng = all.some(i=>i.status==="ng");
   const bd = $("badge");
   bd.textContent = !SET.url ? "未設定" : wait ? `未送信 ${wait}` : "送信OK";
   bd.className = "badge " + (!SET.url ? "" : ng ? "ng" : wait ? "wait" : "ok");
   const L = $("list"); L.innerHTML = "";
-  if (!all.length){ L.innerHTML = '<div class="empty">まだ写真はありません</div>'; return; }
+  if (!all.length){ L.innerHTML = `<div class="empty">${FILT==="todo" && every.length ? "棚に置いていない写真はありません" : "まだ写真はありません"}</div>`; return; }
   let lastDay = "";
   for (const it of all){
     const d = new Date(it.at), day = `${d.getMonth()+1}/${d.getDate()}`;
     if (day !== lastDay){ lastDay = day; const h = document.createElement("div"); h.className = "day"; h.innerHTML = `<span>${day}</span><span>${all.filter(x=>{const y=new Date(x.at);return y.getMonth()===d.getMonth()&&y.getDate()===d.getDate();}).length}枚</span>`; L.append(h); }
     if (!it.url) it.url = URL.createObjectURL(it.blob);
-    const el = document.createElement("div"); el.className = "item";
+    const el = document.createElement("div"); el.className = "item" + (it.placed ? "" : " unplaced");
     const [stT, stC] = ST[it.status] || ST.wait;
     el.innerHTML = `<img alt="入荷品の写真"><div class="b">
       <div class="nm"></div>
       <input class="memo" placeholder="メモ（Teamsに一緒に送る文）" autocomplete="off">
       <input class="note" placeholder="気づき（自分用・Teamsには送らない）" autocomplete="off">
       <div class="acts"><span class="st ${stC}">${stT}</span>${it.dirty?'<span class="st wait">メモ未反映</span>':""}${it.status==="ng"?'<button class="re">再送</button>':""}<button class="del" aria-label="一覧から消す">✕</button><button class="share">Teams</button></div>
+      ${it.placed ? `<div class="placed">🗄 ${it.placed.tan}${it.placed.name ? " " + it.placed.name : ""}　${it.placed.dan ? (it.placed.dan==="床" ? "床置き" : it.placed.dan + "段目") : "段未定"}　${new Date(it.placed.at).getMonth()+1}/${new Date(it.placed.at).getDate()} に置いた</div>` : ""}
+      <div class="acts"><button class="oku">🗄 ${it.placed ? "棚を直す" : "棚に置く"}</button></div>
       <div class="people"></div></div>`;
     el.querySelector("img").src = it.url;
     el.querySelector("img").onclick = ()=>{ $("zoom").querySelector("img").src = it.url; $("zoom").hidden = false; };
@@ -340,8 +357,10 @@ function render(){
       pp.append(b);
     });
     const re = el.querySelector(".re"); if (re) re.onclick = ()=> sendQueue();
+    el.querySelector(".oku").onclick = ()=> placeIt(it);
     el.querySelector(".del").onclick = ()=>{
       if (it.status !== "ok" && !confirm("まだDriveに送っていません。この携帯から消しますか？")) return;
+      if (it.status === "ok" && !it.placed && !confirm("まだ棚に置いていません。この携帯から消しますか？")) return;
       URL.revokeObjectURL(it.url); ITEMS.delete(it.name); dbDel(it.name); render();
     };
     L.append(el);
@@ -367,9 +386,9 @@ $("test").onclick = async ()=>{
   }catch(e){ setMsg("つながりません。URLと、デプロイの「アクセスできるユーザー：全員」を確認してください", "ng"); }
 };
 $("clearSent").onclick = ()=>{
-  const sent = [...ITEMS.values()].filter(i=>i.status==="ok");
-  if (!sent.length) return setMsg("送信済みの写真はありません");
-  if (!confirm(`送信済みの${sent.length}枚をこの携帯から消します（Driveの写真は残ります）`)) return;
+  const sent = [...ITEMS.values()].filter(i=>i.status==="ok" && i.placed);
+  if (!sent.length) return setMsg("棚に置いた写真はありません（棚に置いていない写真は消しません）");
+  if (!confirm(`棚に置いた${sent.length}枚をこの携帯から消します（Driveと棚在庫の写真は残ります）`)) return;
   for (const it of sent){ URL.revokeObjectURL(it.url); ITEMS.delete(it.name); dbDel(it.name); }
   render(); setMsg(`${sent.length}枚消しました`, "ok");
 };
@@ -407,6 +426,15 @@ $("cam").onchange = e => { const f = [...e.target.files]; e.target.value = ""; i
 $("pick").onchange = e => { const f = [...e.target.files]; e.target.value = ""; if (f.length) addFiles(f); };
 $("retryAll").onclick = ()=>{ if (![...ITEMS.values()].some(i=>i.status!=="ok")) return showMsg("未送信の写真はありません"); sendQueue(); };
 $("zoom").onclick = ()=> $("zoom").hidden = true;
+document.querySelector(".filt").onclick = e => { const b = e.target.closest("button[data-f]"); if (!b) return; FILT = b.dataset.f; save("nyuka.filt", FILT); render(); };
+/* ---- 棚に置く：棚のQR → 段 → 棚在庫へ（担当棚カメラと同じシート） ---- */
+function placeIt(it){
+  TanaOku.open({
+    title: `入荷品　${new Date(it.at).getMonth()+1}/${new Date(it.at).getDate()} ${p2(new Date(it.at).getHours())}:${p2(new Date(it.at).getMinutes())}`,
+    how: "入荷品カメラ", photos: [it.blob], memo: [it.note, it.memo !== TEMPLATE ? it.memo : ""].filter(Boolean).join("　"), ocr: true,
+    onDone: r => { it.placed = {tan:r.tan, name:r.name ? r.name + "さん" : "", dan:r.dan, at:Date.now(), mnos:r.mnos||[]}; dbPut(it); render(); showMsg(`棚に置きました（${r.tan}）`, "ok"); }
+  });
+}
 /* 定型文のままタップしたら全部選んだ状態にする（別の文を入れるとき、すぐ消せるように） */
 $("memo").addEventListener("focus", e=>{ if (e.target.value === TEMPLATE) setTimeout(()=>e.target.select(), 0); });
 fillTemplate();
@@ -423,7 +451,7 @@ window.addEventListener("online", ()=>{ if (SET.auto) sendQueue(); });
   db = await openDB();
   const now = Date.now();
   for (const r of await dbAll()){
-    if (r.status === "ok" && now - r.at > KEEP_MS){ dbDel(r.name); continue; }
+    if (r.status === "ok" && r.placed && now - r.placed.at > KEEP_MS){ dbDel(r.name); continue; }   // 棚に置いて2日たったものだけ消す
     if (r.status === "sending") r.status = "wait";
     ITEMS.set(r.name, r);
   }

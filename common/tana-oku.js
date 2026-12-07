@@ -1,0 +1,227 @@
+/* 棚に置く（入荷品カメラ・移送品あんない 共通）
+ *
+ *   担当者の棚のQRを読む → 段を選ぶ → 「この棚に置く」
+ *   → 担当棚カメラと同じ「棚在庫」シートに記録する（中継：棚在庫_記録）。
+ *   URL・合言葉は、担当棚カメラの設定（tana.set）をそのまま使う。
+ *
+ *   TanaOku.open({
+ *     title: "入荷品",                 // 見出し
+ *     how:   "入荷品カメラ",           // 棚在庫の「読み方」欄に入る
+ *     mnos:  [{mno, tan, note}],       // マシンNo（なくてもよい）。tan は台帳の担当者（違っても止めない）
+ *     photos:[Blob],                   // 写真（1枚目を棚在庫_写真に残す）
+ *     memo:  "ひとこと",               // マシンNoが無いとき、伝票写真の行に入る
+ *     ocr:   true,                     // マシンNoが無いとき、写真をAIで読んでみる
+ *     onDone: r => {}                  // r = {tan, dan, added, moved, photo}
+ *   });
+ */
+(function(){
+  const load = (k, d) => { try{ const v = JSON.parse(localStorage.getItem(k)); return v ?? d; }catch(e){ return d; } };
+  const save = (k, v) => { try{ localStorage.setItem(k, JSON.stringify(v)); }catch(e){} };
+  const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+  const DANS = ["1","2","3","4","5","床","未定"];
+
+  /* ---- 見た目 ---- */
+  const css = `
+  .to-bg{position:fixed;inset:0;z-index:50;background:rgba(8,10,20,.96);color:#eef0f8;display:flex;flex-direction:column;font-family:"BIZ UDPGothic","Hiragino Sans","Noto Sans JP",system-ui,sans-serif;font-size:15px;line-height:1.5;padding:max(10px,env(safe-area-inset-top,0px)) 12px max(10px,env(safe-area-inset-bottom,0px))}
+  .to-bg *{box-sizing:border-box}
+  .to-in{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;gap:10px;max-width:560px;width:100%;margin:0 auto}
+  .to-h{display:flex;align-items:center;gap:8px}
+  .to-h b{flex:1;font-size:17px;color:#9fd3ff}
+  .to-bg button{font:inherit;font-weight:700;color:#eef0f8;background:#272c55;border:1.5px solid #434a8a;border-radius:10px;min-height:44px;padding:6px 12px;cursor:pointer}
+  .to-bg button:disabled{opacity:.45}
+  .to-bg input{font:inherit;color:#eef0f8;background:#30366a;border:1.5px solid #434a8a;border-radius:10px;min-height:44px;padding:6px 10px;width:100%}
+  .to-what{background:#1c2142;border:1.5px solid #434a8a;border-radius:12px;padding:8px 10px;display:flex;gap:10px;align-items:flex-start}
+  .to-what img{width:70px;height:70px;object-fit:cover;border-radius:8px;flex:0 0 auto}
+  .to-what .m{font:700 14px "JetBrains Mono",ui-monospace,monospace;word-break:break-all}
+  .to-what .s{font-size:12px;color:#c3c7e6}
+  .to-cam{position:relative;background:#000;border-radius:14px;overflow:hidden;aspect-ratio:4/3}
+  .to-cam video{width:100%;height:100%;object-fit:cover;display:block}
+  .to-cam .tap{position:absolute;inset:0;width:100%;height:100%;border-radius:0;background:#1b3a5c;font-size:18px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px}
+  .to-cam .tap small{font-size:12px;font-weight:400;color:#c3c7e6}
+  .to-cam .fr{position:absolute;inset:18% 22%;border:3px solid #9fd3ff;border-radius:12px;pointer-events:none}
+  .to-st{border-radius:12px;padding:10px 12px;background:#3a3f66;text-align:center}
+  .to-st b{display:block;font-size:20px}
+  .to-st span{font-size:13px}
+  .to-man{display:flex;gap:6px}.to-man input{flex:1}.to-man button{flex:0 0 auto}
+  .to-dan{display:grid;grid-template-columns:repeat(7,1fr);gap:5px}
+  .to-dan button{padding:0;font-size:14px;min-height:46px}
+  .to-dan button small{display:block;font-size:9px;font-weight:400;line-height:1.1}
+  .to-dan button.on{background:#9fd3ff;color:#0c1a2a;border-color:#9fd3ff}
+  .to-go{min-height:56px!important;font-size:17px!important;background:#2f6f4b!important;border-color:#2f6f4b!important}
+  .to-note{font-size:12px;color:#c3c7e6;margin:0}
+  .to-warn{background:#4a3a14;border:1.5px solid #c77700;border-radius:10px;padding:8px 10px;font-size:13px}
+  .to-msg{border-radius:10px;padding:8px 12px;font-size:14px}
+  .to-msg.ok{background:#1d3a2a}.to-msg.ng{background:#4a1d1a}
+  .to-bg a{color:#9fd3ff}`;
+  function addCss(){ if (document.getElementById("to-css")) return; const s = document.createElement("style"); s.id = "to-css"; s.textContent = css; document.head.append(s); }
+
+  /* ---- 音・声 ---- */
+  let ac = null;
+  function audio(){ if(!ac){ const C = window.AudioContext||window.webkitAudioContext; if(C) ac = new C(); } if(ac && ac.state==="suspended") ac.resume(); return ac; }
+  function tone(f, st, d, type="sine", vol=.3){ const a = audio(); if(!a) return; const o = a.createOscillator(), g = a.createGain(); o.type = type; o.frequency.value = f; o.connect(g); g.connect(a.destination); const t = a.currentTime+st; g.gain.setValueAtTime(vol,t); g.gain.exponentialRampToValueAtTime(.001,t+d); o.start(t); o.stop(t+d+.02); }
+  const sOK = () => { tone(1320,0,.09); tone(1760,.1,.12); };
+  const sNG = () => tone(300,0,.25,"square",.2);
+  function say(text){
+    if (load("tana.set", {}).voice === false || !("speechSynthesis" in window)) return;
+    try{ speechSynthesis.cancel(); const u = new SpeechSynthesisUtterance(text); u.lang = "ja-JP"; u.rate = 1.1; const v = speechSynthesis.getVoices().find(x => /^ja/i.test(x.lang)); if (v) u.voice = v; speechSynthesis.speak(u); }catch(e){}
+  }
+  const vib = p => { try{ navigator.vibrate && navigator.vibrate(p); }catch(e){} };
+
+  /* ---- 担当者の名前（担当棚カメラ・移送品あんないの表から借りる） ---- */
+  function nameOf(t){
+    const tans = load("tana.tans", {}); if (tans[t]) return tans[t];
+    for (const line of String(load("iso.people", "")).split(/\r?\n/)){ const c = line.split(/\t|,|，|、/).map(x=>x.trim()); if (c[0] && c[0].replace(/\D/g,"") === t) return c[1]||""; }
+    return "";
+  }
+  const san = s => s ? (/(さん|様)$/.test(s) ? s : s + "さん") : "";
+  const looksTan = s => /^\d{3,6}$/.test(String(s||"").normalize("NFKC").trim()) || /^TANA[:：]?\d{3,6}/i.test(String(s||"").trim());
+  const tanOf = s => String(s||"").normalize("NFKC").replace(/^TANA[:：]?/i,"").replace(/\D/g,"");
+
+  /* ---- 中継（棚在庫_記録） ---- */
+  function conf(){ const s = load("tana.set", {}); return {url:s.url||"", key:s.key||"mocchi2026"}; }
+  async function post(body){
+    const c = conf(); if (!c.url) throw new Error("担当棚カメラの設定に、棚在庫_記録のURLが入っていません");
+    const res = await fetch(c.url, {method:"POST", redirect:"follow", body: JSON.stringify(Object.assign({key:c.key}, body))});
+    const j = await res.json(); if (!j.ok) throw new Error(j.error || "失敗しました"); return j;
+  }
+  function b64(blob){
+    return new Promise((ok, ng) => {
+      const u = URL.createObjectURL(blob), im = new Image();
+      im.onload = () => { const k = Math.min(1, 1800/Math.max(im.naturalWidth, im.naturalHeight)); const c = document.createElement("canvas");
+        c.width = Math.round(im.naturalWidth*k); c.height = Math.round(im.naturalHeight*k); c.getContext("2d").drawImage(im,0,0,c.width,c.height);
+        URL.revokeObjectURL(u); ok(c.toDataURL("image/jpeg", .85).split(",")[1]); };
+      im.onerror = () => { URL.revokeObjectURL(u); ng(new Error("写真を開けません")); };
+      im.src = u;
+    });
+  }
+
+  /* ---- QRを読む ---- */
+  let detector = null;
+  try{ if ("BarcodeDetector" in window) detector = new BarcodeDetector({formats:["qr_code","code_128","code_39"]}); }catch(e){ try{ detector = new BarcodeDetector({formats:["qr_code"]}); }catch(e2){ detector = null; } }
+  function loadScript(src){ return new Promise((ok,ng)=>{ const sc = document.createElement("script"); sc.src = src; sc.onload = ok; sc.onerror = ng; document.head.appendChild(sc); }); }
+  async function decode(cv){
+    if (detector){ try{ const r = await detector.detect(cv); if (r && r.length) return r.map(x=>x.rawValue); }catch(e){} }
+    const img = cv.getContext("2d",{willReadFrequently:true}).getImageData(0,0,cv.width,cv.height);
+    if (window.ZXingWASM){ try{ const r = await ZXingWASM.readBarcodes(img, {formats:["QRCode","Code128","Code39"], tryHarder:true, maxNumberOfSymbols:4}); return (r||[]).filter(x=>x.isValid && x.text).map(x=>x.text); }catch(e){} }
+    if (!window.jsQR){ try{ await loadScript("https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"); }catch(e){} }
+    if (window.jsQR){ const r = jsQR(img.data, cv.width, cv.height, {inversionAttempts:"dontInvert"}); if (r) return [r.data]; }
+    return [];
+  }
+
+  /* ---- 画面 ---- */
+  function open(opt){
+    addCss();
+    const O = Object.assign({title:"品物", how:"", mnos:[], photos:[], memo:"", ocr:false, onDone:null}, opt||{});
+    const st = {tan:"", qr:false, dan:load("tanaoku.dan", "1"), busy:false};
+    let stream = null, running = false, lastCode = "";
+    const bg = document.createElement("div"); bg.className = "to-bg"; bg.setAttribute("role","dialog"); bg.setAttribute("aria-label","棚に置く");
+    const first = O.photos[0] ? URL.createObjectURL(O.photos[0]) : "";
+    const mnoTxt = O.mnos.map(x=>x.mno).filter(Boolean);
+    bg.innerHTML = `<div class="to-in">
+      <div class="to-h"><b>🗄 棚に置く</b><button class="x">閉じる</button></div>
+      <div class="to-what">${first ? `<img alt="写真" src="${first}">` : ""}<div style="min-width:0">
+        <div class="s">${esc(O.title)}</div>
+        <div class="m">${mnoTxt.length ? esc(mnoTxt.join("、")) : "（マシンNoなし・写真で残します）"}</div>
+        ${O.memo ? `<div class="s">${esc(O.memo)}</div>` : ""}</div></div>
+      <div class="to-cam"><video playsinline muted></video><div class="fr"></div><button class="tap">📷 タップして棚のQRを読む<small>担当者の棚に貼ってあるQRを枠に入れてください</small></button></div>
+      <div class="to-st"><b>棚のQRを読んでください</b><span>QRを読むと担当者が決まります</span></div>
+      <form class="to-man"><input inputmode="numeric" placeholder="QRが読めないとき：担当者番号" aria-label="担当者番号"><button>決める</button></form>
+      <div><p class="to-note" style="margin-bottom:4px">段（<b>下から</b>数える。いちばん下が1段）</p><div class="to-dan"></div></div>
+      <div class="to-warn" hidden></div>
+      <button class="to-go" disabled>この棚に置く</button>
+      <div class="to-msg" hidden></div>
+      <p class="to-note">記録先は担当棚カメラと同じ「棚在庫」シートです。</p>
+    </div>`;
+    document.body.append(bg);
+    const q = s => bg.querySelector(s);
+    const video = q("video"), work = document.createElement("canvas");
+    function status(color, big, sub){ const s = q(".to-st"); s.style.background = color; s.innerHTML = `<b>${esc(big)}</b><span>${esc(sub||"")}</span>`; }
+    function msg(t, cls){ const m = q(".to-msg"); m.hidden = false; m.className = "to-msg " + (cls||""); m.innerHTML = t; }
+    function renderDan(){ q(".to-dan").innerHTML = DANS.map(d => `<button type="button" data-d="${d}" class="${st.dan===d?"on":""}">${d==="床"?"床":d==="未定"?"未定":d+"段"}${d==="1"?"<small>いちばん下</small>":""}</button>`).join(""); }
+    function where(){ return `${st.tan}${nameOf(st.tan) ? " " + san(nameOf(st.tan)) : ""}　${st.dan==="床" ? "床置き" : st.dan==="未定" ? "段未定" : st.dan + "段目"}`; }
+    function refresh(){
+      q(".to-go").disabled = !st.tan || st.busy;
+      q(".to-go").textContent = st.tan ? `${where()} に置く` : "先に棚のQRを読んでください";
+      // 台帳の担当者と違うときは、止めずに知らせるだけ
+      const diff = st.tan ? O.mnos.filter(x => x.tan && x.tan !== st.tan) : [];
+      const w = q(".to-warn"); w.hidden = !diff.length;
+      if (diff.length) w.textContent = `⚠ データの担当者は ${[...new Set(diff.map(x=>x.tan))].map(t=>t + (nameOf(t) ? " " + san(nameOf(t)) : "")).join("、")} です。違っていても、このまま置けます（データに印を残します）`;
+    }
+    function setTan(t, byQR){
+      t = tanOf(t); if (!t) return;
+      st.tan = t; st.qr = !!byQR; sOK(); vib(60);
+      status("#2f6f4b", where(), byQR ? "棚のQRで決まりました。段を選んで「置く」を押してください" : "番号で決めました。段を選んで「置く」を押してください");
+      say(`${nameOf(t) ? san(nameOf(t)) : t}の棚です。段を選んでください`);
+      refresh();
+    }
+    async function startCam(){
+      audio(); q(".tap").hidden = true;
+      try{ stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"}, width:{ideal:1280}, height:{ideal:960}}, audio:false}); }
+      catch(e){ q(".tap").hidden = false; q(".tap").innerHTML = "カメラを使えませんでした<small>ほかのカメラ画面を止めてから、もう一度タップ。番号を下に入れても決められます</small>"; return; }
+      video.srcObject = stream; await video.play().catch(()=>{}); running = true; loop();
+    }
+    function stopCam(){ running = false; try{ stream && stream.getTracks().forEach(t=>t.stop()); }catch(e){} stream = null; }
+    async function loop(){
+      if (!running) return;
+      if (video.readyState >= 2 && video.videoWidth){
+        const W = video.videoWidth, H = video.videoHeight, k = Math.min(1, 960/Math.max(W,H));
+        work.width = Math.round(W*k); work.height = Math.round(H*k);
+        work.getContext("2d",{willReadFrequently:true}).drawImage(video,0,0,work.width,work.height);
+        try{
+          const codes = await decode(work);
+          const t = codes.find(looksTan);
+          if (t && tanOf(t) !== lastCode){ lastCode = tanOf(t); setTan(t, true); stopCam(); q(".tap").hidden = false; q(".tap").innerHTML = "📷 読み直す<small>違う棚だったときは、もう一度タップ</small>"; return; }
+        }catch(e){}
+      }
+      setTimeout(loop, 120);
+    }
+    function close(){ stopCam(); if (first) URL.revokeObjectURL(first); bg.remove(); }
+    q(".x").onclick = close;
+    q(".tap").onclick = () => { lastCode = ""; startCam(); };
+    q(".to-man").onsubmit = e => { e.preventDefault(); const v = q(".to-man input").value; q(".to-man input").value = ""; setTan(v, false); };
+    q(".to-dan").onclick = e => { const b = e.target.closest("button[data-d]"); if (!b) return; st.dan = b.dataset.d; save("tanaoku.dan", st.dan); renderDan(); refresh(); if (st.tan) status("#2f6f4b", where(), "「置く」を押してください"); say(st.dan==="床"?"床置き":st.dan==="未定"?"段未定":st.dan+"段目"); };
+    q(".to-go").onclick = async () => {
+      if (!st.tan || st.busy) return;
+      if (!conf().url){ msg('担当棚カメラの設定に、棚在庫_記録のURLと合言葉を入れてください。<a href="../tana/">担当棚カメラを開く</a>', "ng"); return; }
+      st.busy = true; refresh(); const go = q(".to-go"); go.textContent = "シートに書いています…";
+      const dan = st.dan === "未定" ? "" : st.dan, name = nameOf(st.tan);
+      try{
+        let items = O.mnos.filter(x=>x.mno), photo = "", data = O.photos[0] ? await b64(O.photos[0]) : "";
+        // マシンNoが無いときは、写真をAIで読んでみる
+        if (!items.length && data && O.ocr){
+          go.textContent = "写真のマシンNoを読んでいます…";
+          try{ const j = await post({action:"ocr", data, keepPhoto:false}); items = (j.items||[]).map(x=>({mno:x.mno, tan:x.ltan||"", note:"写真で読んだ"})); }catch(e){}
+        }
+        let r;
+        if (items.length){
+          // 写真は棚在庫_写真に残して、そのリンクを行に付ける
+          if (data){
+            go.textContent = "写真を残しています…";
+            try{ photo = (await post({action:"keep", data, tan:st.tan, dan})).photo || ""; }
+            catch(e){ try{ photo = (await post({action:"ocr", data, keepPhoto:true, tan:st.tan, dan})).photo || ""; }catch(e2){} }
+          }
+          go.textContent = "シートに書いています…";
+          const how = x => [O.how, x.note, x.tan && x.tan !== st.tan ? "台帳と担当違い(" + x.tan + ")" : ""].filter(Boolean).join("・");
+          const j = await post({action:"save", tan:st.tan, name, dan, photo, items: items.map(x=>({mno:x.mno, how:how(x), photo}))});
+          r = {tan:st.tan, name, dan, added:j.added, moved:j.moved, same:j.same, photo, mnos:items.map(x=>x.mno)};
+        } else if (data){
+          const j = await post({action:"photo", tan:st.tan, name, dan, memo:[O.how, O.memo].filter(Boolean).join("　"), data});
+          r = {tan:st.tan, name, dan, added:1, moved:0, photo:j.photo, mnos:[]};
+        } else throw new Error("マシンNoも写真もありません");
+        sOK(); vib(100); say(`${name ? san(name) : st.tan}の棚に置きました`);
+        msg(`✓ ${esc(where())} に置きました` + (r.mnos.length ? `（${esc(r.mnos.join("、"))}）` : "（写真で記録）"), "ok");
+        st.busy = false; go.textContent = "✓ 置きました";
+        if (O.onDone) try{ O.onDone(r); }catch(e){}
+        setTimeout(close, 1400);
+      }catch(e){
+        sNG(); st.busy = false; refresh();
+        msg("記録できませんでした：" + esc(e.message || e) + "（もう一度押せます）", "ng");
+      }
+    };
+    renderDan(); refresh();
+    if (!conf().url) msg('担当棚カメラの設定に、棚在庫_記録のURLと合言葉が入っていません。先に<a href="../tana/">担当棚カメラ</a>の設定で入れてください。', "ng");
+    startCam();
+    return {close};
+  }
+  window.TanaOku = {open};
+})();
