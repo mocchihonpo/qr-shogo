@@ -87,6 +87,21 @@ nav button{min-height:46px;background:transparent;border-color:transparent}
 nav button.on{background:var(--accent);color:var(--accent-fg)}
 .chk{display:flex;align-items:center;gap:8px;font-size:14px}
 .chk input{width:22px;height:22px;min-height:0}
+/* 写真 */
+.phbtns{display:flex;gap:8px}.phbtns>*{flex:1}
+.phbtns label{display:flex;align-items:center;justify-content:center;gap:6px;font-weight:700;background:var(--panel);border:1.5px solid var(--line);border-radius:10px;min-height:50px;cursor:pointer;font-size:15px}
+.phbtns label.cam{background:#2f4f7a;border-color:#4b74ad}
+.phbtns input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+.phs{display:flex;flex-wrap:wrap;gap:8px}
+.phs .ph{position:relative;width:92px;height:92px;border-radius:10px;overflow:hidden;border:1.5px solid var(--line);background:var(--panel2)}
+.phs .ph img{width:100%;height:100%;object-fit:cover;display:block;cursor:zoom-in}
+.phs .ph button{position:absolute;top:3px;right:3px;min-height:0;width:30px;height:30px;padding:0;border-radius:999px;background:rgba(0,0,0,.65);border:1.5px solid rgba(255,255,255,.5);font-size:14px;line-height:1}
+.items .thumbs{display:flex;gap:4px;margin-top:4px}
+.items .thumbs img{width:54px;height:54px;object-fit:cover;border-radius:8px;border:1px solid var(--line);cursor:zoom-in}
+.items .thumbs span{align-self:center;font-size:12px;color:var(--muted)}
+.viewer{position:fixed;inset:0;background:rgba(0,0,0,.94);z-index:30;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:12px}
+.viewer img{max-width:100%;max-height:calc(100% - 70px);object-fit:contain;border-radius:6px}
+.viewer .row{width:100%;max-width:420px;margin-top:10px}
 .top .reload{flex:0 0 auto;min-height:36px;width:40px;padding:0;border-radius:999px;background:rgba(255,255,255,.12);border:1.5px solid rgba(255,255,255,.25);color:inherit;font-size:16px;cursor:pointer}
 </style>
 </head>
@@ -117,6 +132,12 @@ nav button.on{background:var(--accent);color:var(--accent-fg)}
     <button id="micBtn" class="mic" aria-label="声で入れる">🎤</button>
   </div>
   <div class="heard" id="heard"></div>
+  <p class="lbl">写真（メモ代わりに。何枚でも。済んだあとも残ります）</p>
+  <div class="phbtns">
+    <label class="cam">📷 写真を撮る<input type="file" id="phCam" accept="image/*" capture="environment"></label>
+    <label>🖼 アルバムから<input type="file" id="phPick" accept="image/*" multiple></label>
+  </div>
+  <div class="phs" id="phs"></div>
   <p class="lbl">期限の日</p>
   <div class="quick" id="qDay">
     <button data-d="0">今日</button><button data-d="w1">次の出勤日</button><button data-d="w2">その次の出勤日</button><button data-d="fri">今週金曜</button><button data-d="w5">1週間後</button><button data-d="none">日付なし</button>
@@ -161,7 +182,8 @@ nav button.on{background:var(--accent);color:var(--accent-fg)}
   <h2>知らせ方について</h2>
   <p class="note">このページを開いている間は、知らせる時刻になると音と声で知らせます。閉じているときに知らせてほしいものは、入れるときに「📅 iPhoneのカレンダーにも入れる」を押してください。</p>
   <h2>控え（携帯を替えるとき）</h2>
-  <p class="note">やることは、この携帯のSafariの中にだけ入っています。プライベートのタブでは使わないでください。</p>
+  <p class="note">やることは、この携帯のSafariの中にだけ入っています。プライベートのタブでは使わないでください。「控え」には写真は入りません（写真はこの携帯の中だけに残ります）。</p>
+  <p class="note" id="phUse"></p>
   <div class="row"><button id="exportBtn">控えをコピー</button><button id="importBtn">控えから戻す</button></div>
   <textarea id="ioBox" hidden placeholder="ここに控えを貼り付けて「戻す」"></textarea>
   <div class="row"><button id="importGo" hidden>この控えで戻す</button></div>
@@ -182,6 +204,11 @@ nav button.on{background:var(--accent);color:var(--accent-fg)}
   <div class="row"><button id="alSnooze">10分後にもう一度</button><button id="alStop">止める</button></div>
 </div>
 
+<div class="viewer" id="viewer" hidden>
+  <img id="vImg" alt="写真">
+  <div class="row"><button id="vClose" class="big">閉じる</button></div>
+</div>
+
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s??"").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
@@ -195,6 +222,41 @@ let SET = load("yotei.set", {voice:true, beep:true, auto:true});
 let EDIT = null;
 const persist = () => save("yotei.items", ITEMS);
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2,6);
+
+/* ---------- 写真（この携帯の中の IndexedDB に小さくして入れる） ---------- */
+let dbp = null;
+function db(){
+  if (!dbp) dbp = new Promise((ok, ng) => {
+    const r = indexedDB.open("yotei-photos", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("ph");
+    r.onsuccess = () => ok(r.result); r.onerror = () => ng(r.error);
+  });
+  return dbp;
+}
+async function idb(mode, fn){ const d = await db(); return new Promise((ok, ng) => { const tx = d.transaction("ph", mode); const st = tx.objectStore("ph"); const r = fn(st); tx.oncomplete = () => ok(r && r.result); tx.onerror = () => ng(tx.error); }); }
+const phPut = (id, blob) => idb("readwrite", st => st.put(blob, id));
+const phGet = id => idb("readonly", st => st.get(id));
+const phDel = id => idb("readwrite", st => st.delete(id)).catch(()=>{});
+const URLS = {};
+async function phUrl(id){ if (URLS[id]) return URLS[id]; try{ const b = await phGet(id); if (b) return (URLS[id] = URL.createObjectURL(b)); }catch(e){} return ""; }
+function shrink(file, max = 1600, q = .82){
+  return new Promise((ok, ng) => {
+    const u = URL.createObjectURL(file), im = new Image();
+    im.onload = () => { const s = Math.min(1, max / Math.max(im.naturalWidth, im.naturalHeight));
+      const c = document.createElement("canvas"); c.width = Math.round(im.naturalWidth*s); c.height = Math.round(im.naturalHeight*s);
+      c.getContext("2d").drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(u);
+      c.toBlob(b => b ? ok(b) : ng(new Error("blob")), "image/jpeg", q); };
+    im.onerror = () => { URL.revokeObjectURL(u); ng(new Error("img")); };
+    im.src = u;
+  });
+}
+try{ navigator.storage && navigator.storage.persist && navigator.storage.persist(); }catch(e){}
+/* 写真を全画面で見る */
+async function showPhoto(id){ const u = await phUrl(id); if (!u) return; $("vImg").src = u; $("viewer").hidden = false; }
+$("vClose").onclick = () => { $("viewer").hidden = true; };
+$("viewer").onclick = e => { if (e.target.id === "viewer" || e.target.id === "vImg") $("viewer").hidden = true; };
+/* 一覧のサムネイルを後から埋める */
+async function fillThumbs(){ for (const im of document.querySelectorAll("img[data-ph]")){ if (!im.src) im.src = await phUrl(im.dataset.ph); } }
 
 /* ---------- 日付 ---------- */
 const ymd = d => `${d.getFullYear()}-${p2(d.getMonth()+1)}-${p2(d.getDate())}`;
@@ -316,12 +378,15 @@ function render(){
         <button class="ck" data-ck="${it.id}" aria-label="${esc(it.t)}を${it.done?"まだ":"済んだ"}にする">${it.done?"✓":""}</button>
         <div class="b" data-ed="${it.id}"><div class="t">${esc(it.t)}</div>
         <div class="d">${esc(dayLabel(it.d))}${it.h?" "+esc(it.h)+"まで":""}${repName(it)?`<span class="tag">🔁 ${repName(it)}</span>`:""}</div>
-        ${(it.m||rtxt)?`<div class="s">${esc(it.m||"")}${it.m&&rtxt?"　":""}${rtxt}</div>`:""}</div></li>`;
+        ${(it.m||rtxt)?`<div class="s">${esc(it.m||"")}${it.m&&rtxt?"　":""}${rtxt}</div>`:""}
+        ${(it.ph&&it.ph.length)?`<div class="thumbs">${it.ph.slice(0,4).map(p=>`<img data-ph="${esc(p)}" alt="写真">`).join("")}${it.ph.length>4?`<span>ほか${it.ph.length-4}枚</span>`:""}</div>`:""}</div></li>`;
     }).join("") + `</ul>`;
   }
   $("listBox").innerHTML = html || `<p class="empty">まだ何も入っていません。<br>「＋ やること・納期を入れる」から入れてください。</p>`;
+  fillThumbs();
 }
 $("listBox").onclick = e => {
+  const im = e.target.closest("img[data-ph]"); if (im){ showPhoto(im.dataset.ph); return; }
   const ck = e.target.closest("[data-ck]");
   if (ck){ const it = ITEMS.find(i=>i.id===ck.dataset.ck); if (!it) return;
     it.done = !it.done; it.doneAt = it.done ? Date.now() : 0; if (it.rep && it.rep !== "none") it.doneOn = it.done ? it.d : ""; persist(); render();
@@ -355,9 +420,30 @@ function setTab(t){
   ["list","add","set"].forEach(x=> $("v-"+x).hidden = x!==t);
   if (t === "list") render();
 }
-document.querySelector("nav").onclick = e => { const b = e.target.closest("button[data-t]"); if (!b) return; if (b.dataset.t==="add") openEdit(null); else setTab(b.dataset.t); };
+document.querySelector("nav").onclick = e => { const b = e.target.closest("button[data-t]"); if (!b) return; if (!$("v-add").hidden) dropNewPhotos(); if (b.dataset.t==="add") openEdit(null); else setTab(b.dataset.t); };
 $("toAdd").onclick = () => openEdit(null);
-$("cancelBtn").onclick = () => setTab("list");
+$("cancelBtn").onclick = () => { dropNewPhotos(); setTab("list"); };
+/* 入力中の写真：FPH＝今の画面の写真ID、FNEW＝この画面で新しく入れた写真ID */
+let FPH = [], FNEW = [];
+function dropNewPhotos(){ FNEW.forEach(phDel); FNEW = []; FPH = []; }   // 入れずに戻ったときは、新しく撮った写真を消す
+async function renderPh(){
+  const box = $("phs"); box.innerHTML = FPH.map(id => `<div class="ph"><img data-ph="${esc(id)}" alt="写真"><button type="button" data-rm="${esc(id)}" aria-label="この写真を外す">✕</button></div>`).join("");
+  for (const im of box.querySelectorAll("img[data-ph]")) im.src = await phUrl(im.dataset.ph);
+}
+$("phs").onclick = e => {
+  const rm = e.target.closest("[data-rm]");
+  if (rm){ FPH = FPH.filter(x => x !== rm.dataset.rm); renderPh(); return; }
+  const im = e.target.closest("img[data-ph]"); if (im) showPhoto(im.dataset.ph);
+};
+async function addFiles(files){
+  let n = 0;
+  for (const f of files){
+    try{ const b = await shrink(f); const id = "p" + newId(); await phPut(id, b); FPH.push(id); FNEW.push(id); n++; }
+    catch(e){ msg("addMsg","写真を入れられませんでした（携帯の空きが少ないかもしれません）","ng"); }
+  }
+  if (n){ renderPh(); tone(1320,0,.08); }
+}
+["phCam","phPick"].forEach(k => $(k).onchange = e => { const fs = [...e.target.files]; e.target.value = ""; if (fs.length) addFiles(fs); });
 /* 土日は休み：「次の出勤日」などは土日を飛ばして数える */
 const isOff = d => d.getDay()===0 || d.getDay()===6;
 function workDays(n){ let d = today0(), k = 0; while (k < n){ d = addDays(d,1); if (!isOff(d)) k++; } return d; }
@@ -399,6 +485,7 @@ function openEdit(id){
   $("fRD").value = EDIT && EDIT.rd ? EDIT.rd : "0"; $("fRT").value = EDIT && EDIT.rt ? EDIT.rt : "08:30"; showCustom();
   $("saveBtn").textContent = EDIT ? "直す" : "入れる"; $("delBtn").hidden = !EDIT;
   $("addMsg").hidden = true; $("heard").textContent = "";
+  FPH = EDIT && EDIT.ph ? EDIT.ph.slice() : []; FNEW = []; renderPh();
   markQuick(); setTab("add");
   document.querySelectorAll("nav button").forEach(b=>b.classList.toggle("on", b.dataset.t==="add"));
 }
@@ -407,17 +494,22 @@ function readForm(){
 }
 $("saveBtn").onclick = () => {
   const f = readForm();
-  if (!f.t){ msg("addMsg","やることを入れてください","ng"); return; }
+  if (!f.t && FPH.length) f.t = "写真メモ";
+  if (!f.t){ msg("addMsg","やることを入れるか、写真を撮ってください","ng"); return; }
   if (f.rep !== "none" && !f.d) f.d = ymd(today0());
+  const old = EDIT && EDIT.ph ? EDIT.ph : [];
+  old.concat(FNEW).filter(id => !FPH.includes(id)).forEach(phDel);   // 外した写真だけ消す
+  f.ph = FPH.slice(); FNEW = [];
   if (EDIT){ Object.assign(EDIT, f, {fired:[]}); }
   else ITEMS.push(Object.assign({id:newId(), done:false, doneAt:0, fired:[], at:Date.now()}, f));
   persist(); tone(1320,0,.1); tone(1760,.1,.15);
-  say(`${f.d ? sayDay(f.d)+sayTime(f.h)+"まで、" : ""}${f.t}。入れました`);
+  say(`${f.d ? sayDay(f.d)+sayTime(f.h)+"まで、" : ""}${f.t}。${f.ph.length ? "写真つきで" : ""}入れました`);
   setTab("list");
 };
 $("delBtn").onclick = () => {
   if (!EDIT) return;
   if ($("delBtn").dataset.sure !== "1"){ $("delBtn").dataset.sure = "1"; $("delBtn").textContent = "本当に消す"; setTimeout(()=>{ $("delBtn").dataset.sure = ""; $("delBtn").textContent = "消す"; }, 3000); return; }
+  (EDIT.ph||[]).concat(FNEW).forEach(phDel); FNEW = []; FPH = [];
   ITEMS = ITEMS.filter(i=>i!==EDIT); persist(); $("delBtn").dataset.sure = ""; $("delBtn").textContent = "消す"; setTab("list");
 };
 function msg(id, t, cls){ const m = $(id); m.hidden = false; m.className = "msg " + (cls||""); m.textContent = t; }
@@ -526,6 +618,7 @@ $("importGo").onclick = () => {
 };
 
 render(); check();
+(async () => { try{ const e = navigator.storage && await navigator.storage.estimate(); if (e && e.usage != null) $("phUse").textContent = `写真などで使っている量：約${Math.round(e.usage/1048576)}MB`; }catch(err){} })();
 </script>
 </body>
 </html>
