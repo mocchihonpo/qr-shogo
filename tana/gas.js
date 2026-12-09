@@ -197,6 +197,8 @@ function doGet(e) {
     const q = e.parameter || {};
     if ((q.key || '') !== KEY) return out_({ ok: false, error: '合言葉が違います' });
     if (q.action === 'list') return out_({ ok: true, rows: listOn_(q.tan || ''), tans: tanList_() });
+    if (q.action === 'isolist') return out_({ ok: true, files: isoFiles_() });          // 移送リストPDFの一覧（翌日出荷予定フォルダ）
+    if (q.action === 'isopdf') return out_(Object.assign({ ok: true }, isoPdf_(q.id))); // 移送リストPDFの中身
     return out_({ ok: true, book: book_().getUrl(), tans: tanList_() });
   } catch (err) { return out_({ ok: false, error: String(err && err.message || err) }); }
 }
@@ -214,6 +216,51 @@ function doPost(e) {
     if (p.action === 'photo') return out_(Object.assign({ ok: true }, savePhotoRow_(p)));
     if (p.action === 'out') return out_({ ok: true, n: markOut_(p.mnos) });
     if (p.action === 'info') return out_({ ok: true, items: enrich_(p.mnos || []) });
+    if (p.action === 'isosave') return out_(Object.assign({ ok: true }, isoSave_(p)));   // 読んだ移送リストを「移送リスト」タブに残す
     return out_({ ok: false, error: '知らない操作です' });
   } catch (err) { return out_({ ok: false, error: String(err && err.message || err) }); }
+}
+
+/* ---------- 移送リスト（会社から毎朝届くPDF。翌日出荷予定フォルダ） ---------- */
+const ISO_FOLDER_ID = '1H-hwqGofmypj7dFUnN0SREipS8mZTDhX';   // 翌日出荷予定
+const ISO_RE = /^移送リスト_\((\d{6})\).*\.pdf$/i;
+const ISO_HEAD = ['移送日', 'マシンNo', '仕分処理', '出荷日', 'オーダNo', '担当者', '送先', '得意先名', '客先注番', '数量', '形名コード', '標準品', '特殊品', '特殊仕様', '運送会社', '配達担当者', '元ファイル', '読んだ日時'];
+function isoFiles_() {
+  const it = DriveApp.getFolderById(ISO_FOLDER_ID).getFiles(), a = [];
+  while (it.hasNext()) {
+    const f = it.next(), m = f.getName().match(ISO_RE);
+    if (m) a.push({ id: f.getId(), name: f.getName(), day: '20' + m[1], at: f.getLastUpdated().getTime() });
+  }
+  // 同じ日のコピーは新しい方だけ
+  const by = {};
+  a.forEach(x => { if (!by[x.day] || by[x.day].at < x.at) by[x.day] = x; });
+  return Object.values(by).sort((x, y) => y.day.localeCompare(x.day)).slice(0, 20);
+}
+function isoPdf_(id) {
+  const f = DriveApp.getFileById(id);
+  const ok = f.getParents().hasNext() && f.getParents().next().getId() === ISO_FOLDER_ID && ISO_RE.test(f.getName());
+  if (!ok) throw new Error('移送リストのPDFではありません');
+  return { name: f.getName(), data: Utilities.base64Encode(f.getBlob().getBytes()) };
+}
+function isoSave_(p) {
+  const ss = book_();
+  const sh = ss.getSheetByName('移送リスト') || (function () {
+    const t = ss.insertSheet('移送リスト');
+    t.getRange(1, 1, 1, ISO_HEAD.length).setValues([ISO_HEAD]).setFontWeight('bold').setBackground('#1d2140').setFontColor('#f2c94c');
+    t.setFrozenRows(1); return t;
+  })();
+  const day = String(p.day || ''), rows = p.rows || [];
+  if (!/^\d{8}$/.test(day)) throw new Error('移送日がありません');
+  // その日の分はいったん消して入れ直す（読み直したとき二重にならないように）
+  const last = sh.getLastRow();
+  if (last > 1) {
+    const v = sh.getRange(2, 1, last - 1, 1).getDisplayValues();
+    for (let i = v.length - 1; i >= 0; i--) if (v[i][0] === day) sh.deleteRow(i + 2);
+  }
+  if (rows.length) {
+    const t = now_();
+    const out = rows.map(r => [day].concat(ISO_HEAD.slice(1, -2).map(k => String(r[k] == null ? '' : r[k]))).concat([p.name || '', t]));
+    sh.getRange(sh.getLastRow() + 1, 1, out.length, ISO_HEAD.length).setNumberFormat('@').setValues(out);
+  }
+  return { n: rows.length };
 }

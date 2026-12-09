@@ -162,7 +162,9 @@ nav button.on{background:var(--accent);color:var(--accent-fg)}
   <!-- 移送一覧 -->
   <section class="view" id="v-list" hidden>
     <div class="scope" role="group" aria-label="照合する品物"><button data-sc="iso">移送</button><button data-sc="tonami">トナミ便</button><button data-sc="hokan">保管</button><button data-sc="all">全部</button></div>
-    <div class="days" id="dayChips" role="group" aria-label="出荷リストの日"></div>
+    <div class="row"><button id="isoReload" style="background:var(--accent);color:var(--accent-fg);border-color:var(--accent)">📄 移送リスト（PDF）を読み込む</button><label class="pick">PDFを選ぶ<input type="file" id="isoFile" accept="application/pdf,.pdf"></label></div>
+    <p class="note" id="isoInfo"></p>
+    <div class="days" id="dayChips" role="group" aria-label="移送リストの日"></div>
     <p class="note" id="listInfo"></p>
     <div class="sum"><div><span class="scName">移送</span><b id="nAll">0</b></div><div>届いた<b id="nGot">0</b></div><div>案内した<b id="nSent">0</b></div><div>まだ来ない<b id="nLeft">0</b></div></div>
     <p class="note">届いた品物は、左の□をタップしてチェック。チェックした品物は「読む・送る」の送る案内に入ります（もう一度タップで外せます）。チェックした品物は薄くなって下に回り、翌日からは一覧に出なくなります。一覧に無い品物・分からない品物だけ、写真で読んでください。</p>
@@ -210,6 +212,7 @@ nav button.on{background:var(--accent);color:var(--accent-fg)}
 <div class="zoom" id="zoom" hidden><img alt="拡大した写真"></div>
 
 <script src="../common/tana-oku.js"></script>
+<script src="../common/iso-pdf.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
@@ -258,6 +261,12 @@ function findItem(code){
   const n = norm(code), b = mbase(code);
   const hit = r => { const m = r["マシンNo"]; if (norm(m)===n || (b.length===8 && mbase(m)===b)) return true;
     return String(r["三菱マシンNo"]||"").split(/\s+/).some(x=> x && (norm(x)===n || (b.length===8 && mbase(x)===b))); };
+  // ① 会社の移送リスト（PDF）を最優先（新しい日から）
+  if (SCOPE === "iso" || SCOPE === "all"){
+    const ir = isoRowsAll().filter(r => r["マシンNo"] && hit(r));
+    if (ir.length){ const r = ir[0];
+      return {code:r["マシンNo"], kata:r["形名"]||"", qty:r["数量"], cust:r["得意先名"]||"", tan:tanN(r["担当者"]), order:r["オーダNo"]||"", shiwake:r["仕分処理"]||"", day:String(r["出荷日"]||""), iso:true, realIso:true, src:"移送リスト"}; }
+  }
   const sh = (DATA.shukka||[]).filter(hit).sort((a,b)=> (inScope(b)?1:0)-(inScope(a)?1:0));
   if (sh.length){ const r = sh[0];
     return {code:r["マシンNo"], kata:r["形名"]||r["標準品"]||"", qty:r["数量"], cust:r["得意先名"]||"", tan:tanN(r["担当者"]), order:r["オーダNo"]||"", shiwake:r["仕分処理"]||"", day:String(r["出荷日"]||""), iso:inScope(r), realIso:isIso(r), src:"出荷リスト"}; }
@@ -547,6 +556,7 @@ function showJust(){ if (tab !== "scan") return; setTimeout(()=>{ const e = docu
 function afterEdit(c){ if (!c.items.length && !c.photos.length && !c.sent){ CARDS.delete(c.id); dbDel(c.id); } else dbPut(c); render(); }
 function renderBadge(){
   const b = $("badge");
+  if (usePdf()){ const d = isoWant(); b.textContent = `移送 ${ISO[d].rows.length}件（${dayTxt(d)}）`; b.className = "badge ok"; return; }
   if (!SET.url){ b.textContent = "未設定"; b.className = "badge ng"; return; }
   const n = (DATA.shukka||[]).filter(inScope).length;
   b.textContent = DATA.at ? `${scName()} ${n}件` : "未読み込み"; b.className = "badge " + (DATA.at ? "ok" : "wait");
@@ -569,7 +579,9 @@ let SHOWOLD = false;   // 前の日に届いた分も一覧に出すか
 let LISTDAY = load("iso.listday", "latest");   // "latest"＝いちばん新しい出荷リストの日だけ／"all"／日付
 const dayOf = r => String(r["出荷日"]||"").replace(/\.0$/,"");
 const dayTxt = d => d.length === 8 ? `${+d.slice(4,6)}/${+d.slice(6,8)}` : d;
-function renderList(){
+function renderList(){ if (usePdf()) return renderIsoPdf(); renderListShukka(); }
+function renderListShukka(){
+  $("isoInfo").textContent = SCOPE === "iso" ? "移送リストのPDFがまだ読み込まれていないので、出荷リストの「移送」の行で出しています。" : "";
   const allIso = (DATA.shukka||[]).filter(inScope);
   const allDays = [...new Set((DATA.shukka||[]).map(dayOf).filter(Boolean))].sort().reverse();
   const latest = allDays[0] || "";
@@ -627,7 +639,90 @@ $("isoList").onclick = e => {
   }
   lastCode = ""; handle(code, false, "check");
 };
-$("dayChips").onclick = e => { const b = e.target.closest("button[data-day]"); if (!b) return; LISTDAY = b.dataset.day; save("iso.listday", LISTDAY); renderList(); };
+$("dayChips").onclick = e => { const b = e.target.closest("button[data-day]"); if (!b) return;
+  if (usePdf()){ ISODAY = b.dataset.day; save("iso.isoday", ISODAY); renderBadge(); renderList(); return; }
+  LISTDAY = b.dataset.day; save("iso.listday", LISTDAY); renderList(); };
+
+/* ---- 会社の移送リスト（PDF）：翌日出荷予定フォルダの「移送リスト_(261210)…pdf」 ---- */
+let ISO = load("iso.pdf", {});           // 移送日(YYYYMMDD) → {name, rows, at, fileAt, saved}
+let ISODAY = load("iso.isoday", "latest");
+let MAN = load("iso.man", {});           // マシンNoの無い行を手でチェックした印 {"日|行": 時刻}
+const isoDays = () => Object.keys(ISO).sort().reverse();
+const usePdf = () => SCOPE === "iso" && isoDays().length > 0;
+const isoWant = () => (ISODAY !== "latest" && ISO[ISODAY]) ? ISODAY : isoDays()[0];
+function isoRowsAll(){ return isoDays().flatMap(d => (ISO[d].rows||[]).map((r,i) => Object.assign({}, r, {"移送日":d, _i:i}))); }
+function gotMap(){ const got = new Map(), sent = new Set();
+  for (const c of CARDS.values()) for (const x of c.items){ const k = mbase(x.code) || norm(x.code); got.set(k, gotDay(x) || ymdNum(new Date(c.at))); if (c.sent) sent.add(k); }
+  return {got, sent}; }
+function renderIsoPdf(){
+  const days = isoDays(), want = isoWant(), F = ISO[want];
+  $("dayChips").innerHTML = days.map((d,i)=>`<button data-day="${i===0?"latest":d}" class="${d===want ? "on" : ""}">${i===0 ? "最新 " : ""}${dayTxt(d)}（${ISO[d].rows.length}）</button>`).join("");
+  $("isoInfo").textContent = `会社の移送リスト ${dayTxt(want)}着の分（${F.name}）　読み込み ${new Date(F.at).toLocaleString("ja-JP",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}`;
+  $("listInfo").textContent = "マシンNoのある品物は、読むか□を押すとチェックが付き、送る案内に入ります。マシンNoの無い品物は、行を押すとチェックできます。";
+  const {got, sent} = gotMap();
+  const rows = F.rows.map((r,i)=>{ const k = r["マシンNo"] ? (mbase(r["マシンNo"]) || norm(r["マシンNo"])) : ""; const mk = want + "|" + i;
+    return {r, i, k, g: k ? got.has(k) : !!MAN[mk], man: !k, s2: k && sent.has(k), mk}; });
+  $("nAll").textContent = rows.length; $("nGot").textContent = rows.filter(x=>x.g).length;
+  $("nSent").textContent = rows.filter(x=>x.s2).length; $("nLeft").textContent = rows.filter(x=>!x.g).length;
+  rows.sort((a,b)=> (a.g?1:0)-(b.g?1:0) || tanN(a.r["担当者"]).localeCompare(tanN(b.r["担当者"])) || a.i-b.i);
+  $("isoList").innerHTML = rows.map(x=>{ const r = x.r;
+    const other = r.kind && r.kind !== "移送" ? `<span class="tag">${esc(r.kind)}</span>` : "";
+    const ck = x.man ? `<span class="ck">${x.g ? "✓" : ""}</span>` : `<button type="button" class="ck${x.g ? " on" : ""}" data-m="${esc(r["マシンNo"])}" aria-pressed="${x.g}" aria-label="${esc(r["マシンNo"])}が届いた">${x.g ? "✓" : ""}</button>`;
+    return `<li class="${x.g ? "done" : ""}"${x.man ? ` data-man="${esc(x.mk)}" style="cursor:pointer"` : ""}>${ck}<span style="min-width:0;flex:1"><span class="m">${esc(r["マシンNo"] || "マシンNoなし")}</span>　${esc(r["形名"]||"")} ×${esc(r["数量"])}${other}${x.g ? `<span class="tag">${x.man ? "手でチェック" : x.s2 ? "案内済" : "届いた"}</span>` : ""}<div class="s">${esc([whoLine(tanN(r["担当者"])), r["得意先名"], r["仕分処理"], r["運送会社"], r["特殊仕様"]].filter(Boolean).join("　"))}${x.man && !x.g ? "　（押すとチェック）" : ""}</div></span></li>`;
+  }).join("") || `<li class="note">この日の移送リストに品物はありません</li>`;
+}
+$("isoList").addEventListener("click", e => {
+  const li = e.target.closest("li[data-man]"); if (!li || !usePdf()) return;
+  const k = li.dataset.man; if (MAN[k]) delete MAN[k]; else MAN[k] = Date.now();
+  save("iso.man", MAN); beep(MAN[k] ? "ok" : "dup"); renderList();
+});
+function tanaConf(){ const s = load("tana.set", {}); return {url:s.url||"", key:s.key||"mocchi2026"}; }
+function b64ToBuf(b){ const bin = atob(b), u = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u[i] = bin.charCodeAt(i); return u.buffer; }
+function keepIso(day, name, rows, fileAt){
+  ISO[day] = {name, rows, at:Date.now(), fileAt:fileAt||0, saved:false};
+  for (const d of isoDays().slice(14)) delete ISO[d];      // 2週間分だけ残す
+  save("iso.pdf", ISO);
+  // 読んだ中身を棚在庫の「移送リスト」タブにも残す（データとして）
+  const c = tanaConf();
+  if (c.url) fetch(c.url, {method:"POST", redirect:"follow", body: JSON.stringify({key:c.key, action:"isosave", day, name, rows: rows.map(r => { const o = Object.assign({}, r); delete o.kind; delete o.isoDay; return o; })})})
+    .then(r=>r.json()).then(j=>{ if (j.ok){ ISO[day].saved = true; save("iso.pdf", ISO); } }).catch(()=>{});
+}
+let isoBusy = false;
+async function loadIsoPdfs(quiet){
+  const c = tanaConf();
+  if (!c.url){ if (!quiet) $("isoInfo").textContent = "移送リストは、担当棚カメラの設定（棚在庫_記録のURL）を使って読みます。担当棚カメラの設定にURLを入れるか、「PDFを選ぶ」で読んでください。"; return; }
+  if (isoBusy) return; isoBusy = true; $("isoReload").disabled = true; $("isoReload").textContent = "移送リストを読んでいます…";
+  try{
+    const u = new URL(c.url); u.searchParams.set("key", c.key); u.searchParams.set("action", "isolist");
+    const j = await (await fetch(u.toString(), {redirect:"follow"})).json();
+    if (!j.ok || !j.files) throw new Error(j.error || "中継スクリプト（棚在庫_記録）を新しくしてください");
+    let n = 0;
+    for (const f of j.files.slice(0, 5)){
+      if (ISO[f.day] && ISO[f.day].fileAt >= f.at) continue;
+      const v = new URL(c.url); v.searchParams.set("key", c.key); v.searchParams.set("action", "isopdf"); v.searchParams.set("id", f.id);
+      const p = await (await fetch(v.toString(), {redirect:"follow"})).json();
+      if (!p.ok) throw new Error(p.error || "PDFを受け取れません");
+      const rows = await IsoPdf.read(b64ToBuf(p.data));
+      keepIso(f.day, f.name, rows, f.at); n++;
+    }
+    if (!quiet || n) showMsg(n ? `移送リストを${n}日分読みました` : "移送リストは最新です", "ok");
+  }catch(e){
+    $("isoInfo").textContent = "移送リストを自動で読めませんでした：" + (e.message||e) + "。「PDFを選ぶ」でも読めます。";
+  }finally{ isoBusy = false; $("isoReload").disabled = false; $("isoReload").textContent = "📄 移送リスト（PDF）を読み込む"; }
+  renderBadge(); renderList();
+}
+$("isoReload").onclick = () => loadIsoPdfs(false);
+$("isoFile").onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+  try{
+    const rows = await IsoPdf.read(await f.arrayBuffer());
+    if (!rows.length) throw new Error("品物の行が見つかりません（移送リストのPDFですか？）");
+    const m = f.name.match(/\((\d{6})\)/), md = (rows[0].isoDay || "").match(/^(\d{2})(\d{2})$/);
+    const day = m ? "20" + m[1] : md ? new Date().getFullYear() + md[1] + md[2] : ymdNum(new Date()) + "";
+    keepIso(day, f.name, rows, Date.now()); ISODAY = "latest"; save("iso.isoday", ISODAY);
+    showMsg(`移送リスト ${dayTxt(day)} を読みました（${rows.length}件）`, "ok"); renderBadge(); renderList();
+  }catch(err){ showMsg("PDFを読めませんでした：" + (err.message||err), "ng"); }
+};
 
 /* ---- 「担当者不明」の案内を、今のデータで調べ直して担当者ごとの案内へ移す ---- */
 function resolveUnknown(){
@@ -690,6 +785,7 @@ function say(text){
 }
 const sayName = tan => { if (!tan) return "担当者未定"; const p = PEOPLE.get(tan); return p && p.name ? san(p.name) : "担当 " + String(tan).split("").join(" "); };
 function leftCount(){
+  if (usePdf()){ const d = isoWant(), {got} = gotMap(); return ISO[d].rows.filter((r,i) => r["マシンNo"] ? !got.has(mbase(r["マシンNo"]) || norm(r["マシンNo"])) : !MAN[d + "|" + i]).length; }
   const got = new Set(); for (const c of CARDS.values()) for (const x of c.items) got.add(mbase(x.code) || norm(x.code));
   const allDays = [...new Set((DATA.shukka||[]).map(dayOf).filter(Boolean))].sort().reverse();
   const want = LISTDAY === "latest" ? allDays[0] : LISTDAY;
@@ -898,6 +994,7 @@ $("clearSent").onclick = ()=>{
   }
   render();
   if (SET.url) loadData(true);
+  loadIsoPdfs(true);
 })();
 </script>
 </body>
