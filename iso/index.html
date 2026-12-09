@@ -56,6 +56,12 @@ h2{font-size:14px;margin:6px 0 0;color:var(--muted)}
 /* 案内カード（担当者ごとにまとめる） */
 .card{background:var(--panel);border:1.5px solid var(--line);border-radius:14px;padding:10px;display:flex;flex-direction:column;gap:8px}
 .card.sent{opacity:.6}
+/* いま読んだ品物（次を読むまで目印を付ける） */
+.card.just{border:3px solid #ff5a4f;box-shadow:0 0 0 4px rgba(255,90,79,.3)}
+.justmark{font-size:13px;font-weight:700;background:#ff5a4f;color:#fff;border-radius:999px;padding:3px 12px;align-self:flex-start}
+.its li.just{background:#5a2420;outline:2px solid #ff5a4f}
+.photos div.just img{outline:4px solid #ff5a4f;outline-offset:1px}
+.photos div.just::after{content:"いま読んだ写真";position:absolute;left:0;right:0;bottom:-2px;background:#ff5a4f;color:#fff;font-size:10px;font-weight:700;text-align:center;border-radius:0 0 8px 8px}
 .card .who{display:flex;align-items:center;gap:8px}
 .card .who b{font-size:16px;flex:1;min-width:0}
 .card .who small{display:block;font-size:12px;color:var(--muted);font-weight:400}
@@ -283,6 +289,7 @@ function newCard(tan){ const c = {id:newId(), tan:tan||"", items:[], photos:[], 
 
 /* ---- 読めた番号を案内に足す ---- */
 let lastCode = "", lastAt = 0;
+let JUST = null;   // いま読んだ品物 {code, photo}：次の品物を読むまで目印を付ける
 function handle(code, fromCam, how){
   code = String(code||"").trim(); if (!code) return;
   const now = Date.now();
@@ -301,14 +308,14 @@ function handle(code, fromCam, how){
     beep("dup"); vib(80);
     const c = openCardFor("") || newCard("");
     c.items.push({code, kata:"", qty:"", cust:"", order:"", shiwake:"", day:"", iso:false, got:Date.now(), nodata:true});
-    dbPut(c); render();
+    JUST = {code}; dbPut(c); render(); if (!fromCam) showJust();
     status("var(--idle)", `読みました：${code}`, "担当者は、棚に置くときに棚のQRで決まります");
     say("読みました");
     return;
   }
   const c = openCardFor(it.tan) || newCard(it.tan);
   it.got = Date.now(); if (how) it.by = how;
-  c.items.push(it); dbPut(c); render();
+  c.items.push(it); JUST = {code: it.code}; dbPut(c); render(); if (!fromCam) showJust();
   // 届くはずの日（仕分処理の「1119移送」など）より遅れて届いたか、今見ている日の一覧の外か
   const exp = expDate(it.shiwake, it.day), late = exp && ymdNum(new Date()) > exp;
   const note = late ? `遅れて入荷（${dTxt(exp)}の予定）` : "";
@@ -440,10 +447,13 @@ function render(){
   if (!all.length){ box.innerHTML = '<div class="empty">まだありません。品物のQR・バーコードを読むと、ここに担当者ごとの案内ができます</div>'; }
   for (const c of all){
     const p = PEOPLE.get(c.tan) || {};
-    const el = document.createElement("div"); el.className = "card" + (c.sent ? " sent" : "");
+    const isJ = x => JUST && JUST.code && (norm(x.code) === norm(JUST.code) || (mbase(JUST.code).length === 8 && mbase(x.code) === mbase(JUST.code)));
+    const just = !c.sent && JUST && (c.items.some(isJ) || (JUST.photo && c.photos.some(p => p.name === JUST.photo)));
+    const el = document.createElement("div"); el.className = "card" + (c.sent ? " sent" : "") + (just ? " just" : "");
     el.innerHTML = `
       <div class="who"><b>${esc(c.tan ? (san(p.name) || "担当 " + c.tan) : "担当者は棚のQRで決める")}<small>${esc(p.asst ? "アシスタント " + san(p.asst) : (c.tan && !p.name ? "担当者表に無い番号です" : ""))}</small></b>
         <input class="tan" value="${esc(c.tan)}" placeholder="担当者番号" inputmode="numeric" aria-label="担当者番号"></div>
+      ${just ? `<span class="justmark">📍 いま読んだ品物はここ</span>` : ""}
       ${c.placed ? `<span class="placedmark">🗄 ${esc(c.placed.tan)}${c.placed.name ? " " + esc(c.placed.name) : ""}　${c.placed.dan ? (c.placed.dan==="床" ? "床置き" : esc(c.placed.dan) + "段目") : "段未定"} に置いた</span>` : ""}
       ${c.sent ? `<span class="sentmark">送信済み　${esc(c.sent.to)}　${new Date(c.sent.at).getHours()}:${p2(new Date(c.sent.at).getMinutes())}</span>` : ""}
       <ul class="its"></ul>
@@ -454,7 +464,7 @@ function render(){
       <div class="send"></div>`;
     const ul = el.querySelector(".its");
     c.items.forEach((x, i)=>{
-      const li = document.createElement("li");
+      const li = document.createElement("li"); if (just && isJ(x)) li.className = "just";
       li.innerHTML = `<span><span class="m">${esc(x.code)}</span>${x.iso || x.nodata ? "" : ' <span class="s">（移送外）</span>'}<div class="s">${esc([x.kata && x.kata + " ×" + x.qty, x.cust, x.order && "オーダNo " + x.order, x.shiwake].filter(Boolean).join("　"))}</div>
         <form class="fix" hidden><input value="${esc(x.code)}" autocapitalize="characters" autocomplete="off" aria-label="正しいマシンNo"><button>直す</button></form></span>
         ${c.sent ? "" : `<button class="ed" aria-label="${esc(x.code)}を直す">✎</button>`}<button class="rm" aria-label="${esc(x.code)}を外す">外す</button>`;
@@ -467,7 +477,7 @@ function render(){
     });
     const ph = el.querySelector(".photos");
     c.photos.forEach((p, i)=>{
-      const d = document.createElement("div");
+      const d = document.createElement("div"); if (just && JUST.photo === p.name) d.className = "just";
       d.innerHTML = `<img alt="移送品の写真"><button aria-label="この写真を外す">✕</button>`;
       d.querySelector("img").src = photoUrl(p);
       d.querySelector("img").onclick = ()=>{ $("zoom").querySelector("img").src = photoUrl(p); $("zoom").hidden = false; };
@@ -532,6 +542,8 @@ function placeCard(c){
     }
   });
 }
+/* いま読んだ品物の案内が見えるところまで画面を動かす */
+function showJust(){ if (tab !== "scan") return; setTimeout(()=>{ const e = document.querySelector(".card.just"); if (e) e.scrollIntoView({behavior:"smooth", block:"center"}); }, 60); }
 function afterEdit(c){ if (!c.items.length && !c.photos.length && !c.sent){ CARDS.delete(c.id); dbDel(c.id); } else dbPut(c); render(); }
 function renderBadge(){
   const b = $("badge");
@@ -834,7 +846,7 @@ async function ocrPhoto(file){
   lab.firstChild.textContent = keep; ocrBusy = false;
   if (!code){
     beep("dup"); vib(80);
-    const c = openCardFor("") || newCard(""); c.photos.push({name: photoName(), blob}); dbPut(c); render();
+    const c = openCardFor("") || newCard(""); const nm = photoName(); c.photos.push({name: nm, blob}); JUST = {photo: nm}; dbPut(c); render(); showJust();
     status("var(--idle)", "写真で残しました", "マシンNoは読めませんでしたが、写真を案内に入れました。棚に置くときに棚のQRで担当者が決まります" + (cands.length ? "（読めた文字：" + cands.slice(0,3).join("、") + "）" : ""));
     return;
   }
@@ -842,7 +854,7 @@ async function ocrPhoto(file){
   // 読めた品物が入った案内に、その写真を付ける
   const k = norm((findItem(code)||{code}).code);
   const c = [...CARDS.values()].find(x => !x.sent && x.items.some(i => norm(i.code) === k));
-  if (c && !c.photos.some(p => p.blob === blob)){ c.photos.push({name: photoName(), blob}); dbPut(c); render(); }
+  if (c && !c.photos.some(p => p.blob === blob)){ const nm = photoName(); c.photos.push({name: nm, blob}); JUST = {code: (JUST && JUST.code) || code, photo: nm}; dbPut(c); render(); showJust(); }
 }
 
 /* ---- タブ・ボタン ---- */
