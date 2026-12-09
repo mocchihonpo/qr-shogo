@@ -38,6 +38,8 @@
   .to-cam video{width:100%;height:100%;object-fit:cover;display:block}
   .to-cam .tap{position:absolute;inset:0;width:100%;height:100%;border-radius:0;background:#1b3a5c;font-size:18px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px}
   .to-cam .tap small{font-size:12px;font-weight:400;color:#c3c7e6}
+  .to-cam .tap[hidden]{display:none}
+  .to-cam .tap.busy{opacity:.7}
   .to-cam .fr{position:absolute;inset:18% 22%;border:3px solid #9fd3ff;border-radius:12px;pointer-events:none}
   .to-st{border-radius:12px;padding:10px 12px;background:#3a3f66;text-align:center}
   .to-st b{display:block;font-size:20px}
@@ -154,13 +156,33 @@
       say(`${nameOf(t) ? san(nameOf(t)) : t}の棚です。段を選んでください`);
       refresh();
     }
-    async function startCam(){
-      audio(); q(".tap").hidden = true;
-      try{ stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"}, width:{ideal:1280}, height:{ideal:960}}, audio:false}); }
-      catch(e){ q(".tap").hidden = false; q(".tap").innerHTML = "カメラを使えませんでした<small>ほかのカメラ画面を止めてから、もう一度タップ。番号を下に入れても決められます</small>"; return; }
-      video.srcObject = stream; await video.play().catch(()=>{}); running = true; loop();
+    let starting = false;
+    function camWhy(e){
+      const n = (e && e.name) || "";
+      if (n === "NotAllowedError") return "カメラが「拒否」になっています。アドレス欄の設定でカメラを「許可」にして、もう一度タップ";
+      if (n === "NotReadableError" || n === "AbortError") return "ほかのアプリやタブがカメラを使っています。照合ブザーなどを閉じて、もう一度タップ";
+      if (!navigator.mediaDevices) return "このブラウザではカメラが使えません";
+      return "もう一度タップしてください" + (n ? "（" + n + "）" : "");
     }
-    function stopCam(){ running = false; try{ stream && stream.getTracks().forEach(t=>t.stop()); }catch(e){} stream = null; }
+    function showTap(html){ const t = q(".tap"); t.classList.remove("busy"); t.hidden = false; t.innerHTML = html; }
+    async function startCam(){
+      if (starting) return; starting = true;
+      audio(); stopCam();
+      // 移送品あんないなど、元の画面のカメラが動いていたら止める（iPhoneはカメラを1つしか使えない）
+      try{ if (typeof window.stopCam === "function") window.stopCam(); }catch(e){}
+      const t = q(".tap"); t.classList.add("busy"); t.innerHTML = "カメラを起動しています…";
+      try{
+        if (!navigator.mediaDevices) throw new Error("no mediaDevices");
+        try{ stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:{ideal:"environment"}, width:{ideal:1280}, height:{ideal:960}}, audio:false}); }
+        catch(e){ stream = await navigator.mediaDevices.getUserMedia({video:{facingMode:"environment"}, audio:false}); }
+      }catch(e){ starting = false; showTap("カメラを使えませんでした<small>" + esc(camWhy(e)) + "。番号を下に入れても決められます</small>"); return; }
+      if (!bg.isConnected){ stopCam(); starting = false; return; }
+      video.srcObject = stream; await video.play().catch(()=>{});
+      stream.getVideoTracks().forEach(tr => tr.onended = () => { if (running){ stopCam(); showTap("📷 タップして棚のQRを読む<small>カメラが止まりました。もう一度タップ</small>"); } });
+      t.hidden = true; t.classList.remove("busy");
+      running = true; starting = false; loop();
+    }
+    function stopCam(){ running = false; try{ stream && stream.getTracks().forEach(t=>t.stop()); }catch(e){} stream = null; try{ video.srcObject = null; }catch(e){} }
     async function loop(){
       if (!running) return;
       if (video.readyState >= 2 && video.videoWidth){
@@ -170,14 +192,16 @@
         try{
           const codes = await decode(work);
           const t = codes.find(looksTan);
-          if (t && tanOf(t) !== lastCode){ lastCode = tanOf(t); setTan(t, true); stopCam(); q(".tap").hidden = false; q(".tap").innerHTML = "📷 読み直す<small>違う棚だったときは、もう一度タップ</small>"; return; }
+          if (t && tanOf(t) !== lastCode){ lastCode = tanOf(t); setTan(t, true); stopCam(); showTap("📷 読み直す<small>違う棚だったときは、もう一度タップ</small>"); return; }
         }catch(e){}
       }
       setTimeout(loop, 120);
     }
     function close(){ stopCam(); if (first) URL.revokeObjectURL(first); bg.remove(); }
     q(".x").onclick = close;
-    q(".tap").onclick = () => { lastCode = ""; startCam(); };
+    q(".tap").onclick = e => { e.preventDefault(); lastCode = ""; startCam(); };
+    // 動画の上をタップしても読み直せるように
+    q(".to-cam").addEventListener("click", e => { if (e.target === video || e.target.classList.contains("fr")) { if (!running) { lastCode = ""; startCam(); } } });
     q(".to-man").onsubmit = e => { e.preventDefault(); const v = q(".to-man input").value; q(".to-man input").value = ""; setTan(v, false); };
     q(".to-dan").onclick = e => { const b = e.target.closest("button[data-d]"); if (!b) return; st.dan = b.dataset.d; save("tanaoku.dan", st.dan); renderDan(); refresh(); if (st.tan) status("#2f6f4b", where(), "「置く」を押してください"); say(st.dan==="床"?"床置き":st.dan==="未定"?"段未定":st.dan+"段目"); };
     q(".to-go").onclick = async () => {
