@@ -113,6 +113,14 @@ form.addno button{flex:0 0 auto}
 nav{display:flex;gap:6px;padding:6px max(12px,env(safe-area-inset-right,0px)) calc(6px + env(safe-area-inset-bottom,0px)) max(12px,env(safe-area-inset-left,0px));border-top:1px solid var(--line);background:var(--panel)}
 nav button{flex:1;background:transparent;border:0}
 nav button.on{background:var(--accent);color:var(--accent-fg)}
+/* 置き場所の図に★を付ける画面 */
+.mark{position:fixed;inset:0;z-index:10;background:#000;display:flex;flex-direction:column}
+.mark .mhd{padding:calc(8px + env(safe-area-inset-top,0px)) 12px 8px;color:#fff;font-weight:700;font-size:15px;text-align:center;background:#1d2140}
+.mark .mcv{flex:1;min-height:0;display:flex;align-items:center;justify-content:center;overflow:hidden}
+.mark canvas{max-width:100%;max-height:100%;touch-action:none}
+.mark .mbt{display:flex;gap:8px;padding:8px 12px calc(8px + env(safe-area-inset-bottom,0px));background:#1d2140}
+.mark .mbt button{flex:1;min-height:50px}
+.mark .mbt .ok{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
 .zoom{position:fixed;inset:0;background:rgba(0,0,0,.92);display:flex;align-items:center;justify-content:center;z-index:9}
 .zoom img{max-width:100%;max-height:100%}
 .top .home{flex:0 0 auto;display:flex;align-items:center;justify-content:center;gap:4px;min-height:36px;padding:0 10px;border-radius:999px;background:rgba(255,255,255,.12);border:1.5px solid rgba(255,255,255,.25);color:inherit;text-decoration:none;font-weight:700;font-size:13px;white-space:nowrap}
@@ -191,6 +199,8 @@ nav button.on{background:var(--accent);color:var(--accent-fg)}
   <button data-tab="list">一覧</button>
   <button data-tab="set">設定</button>
 </nav>
+<div class="mark" id="mark" hidden><div class="mhd">置き場所をタップして ★ を付けてください</div><div class="mcv"><canvas id="markCv"></canvas></div>
+  <div class="mbt"><button id="markUndo" type="button">1つ戻す</button><button id="markNo" type="button">やめる</button><button id="markOk" class="ok" type="button">★を付けて決める</button></div></div>
 <div class="zoom" id="zoom" hidden><img alt="拡大した写真"></div>
 
 <script src="../common/tana-oku.js"></script>
@@ -262,7 +272,7 @@ function openDB(){
     }catch(e){ res(null); }
   });
 }
-function dbPut(c){ if (!db) return; try{ const rec = {...c, photos:c.photos.map(p=>({name:p.name, blob:p.blob}))}; db.transaction("cards","readwrite").objectStore("cards").put(rec); }catch(e){} }
+function dbPut(c){ if (!db) return; try{ const rec = {...c, photos:c.photos.map(p=>({name:p.name, blob:p.blob, map:!!p.map}))}; db.transaction("cards","readwrite").objectStore("cards").put(rec); }catch(e){} }
 function dbDel(id){ if (!db) return; try{ db.transaction("cards","readwrite").objectStore("cards").delete(id); }catch(e){} }
 function dbAll(){ return new Promise(res=>{ if (!db) return res([]); try{ const r = db.transaction("cards").objectStore("cards").getAll(); r.onsuccess=()=>res(r.result||[]); r.onerror=()=>res([]); }catch(e){ res([]); } }); }
 const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2,6);
@@ -336,6 +346,7 @@ function buildText(c, to){
   c.items.forEach(x => { const k = String(x.cust||"").replace(/[（(]株[)）]|株式会社/g,"").trim() || "得意先不明"; cnt.set(k, (cnt.get(k)||0) + 1); });
   const lines = [...cnt].map(([k,n]) => `・${k}　${n}件`).join("\n") || (c.photos.length ? "・写真の品物" : "");
   let t = TEMPLATE.replace(/\{宛名\}/g, to || "ご担当者様").replace(/\{品物\}/g, lines);
+  if (c.photos.some(p => p.map)) t += "\n置き場所の図を付けています（★の所です）。";
   if (c.memo) t += "\n" + c.memo;
   return t;
 }
@@ -382,9 +393,36 @@ function shrink(file, max){
     img.src = u;
   });
 }
-function photoName(){ const d = new Date(); return `移送_${d.getFullYear()}${p2(d.getMonth()+1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}-${Math.random().toString(36).slice(2,5)}.jpg`; }
-async function addPhotos(c, files){
-  for (const f of files) c.photos.push({name: photoName(), blob: await shrink(f, 1600)});
+function photoName(kind){ const d = new Date(); return `${kind || "移送"}_${d.getFullYear()}${p2(d.getMonth()+1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}-${Math.random().toString(36).slice(2,5)}.jpg`; }
+/* ---- 置き場所の図（スクショ）にタップで★を付ける ---- */
+function markStars(blob){
+  return new Promise(done=>{
+    const u = URL.createObjectURL(blob), img = new Image();
+    img.onload = ()=>{
+      const cv = $("markCv"), g = cv.getContext("2d"), stars = [];
+      cv.width = img.naturalWidth; cv.height = img.naturalHeight;
+      const R = Math.max(28, Math.round(Math.min(cv.width, cv.height) * 0.06));
+      const star = (x, y) => { g.beginPath(); for (let i = 0; i < 10; i++){ const r = i % 2 ? R*0.45 : R, a = -Math.PI/2 + i*Math.PI/5; g.lineTo(x + r*Math.cos(a), y + r*Math.sin(a)); } g.closePath();
+        g.fillStyle = "#ffd400"; g.fill(); g.lineWidth = Math.max(4, R*0.14); g.strokeStyle = "#e5392f"; g.stroke(); };
+      const draw = () => { g.drawImage(img, 0, 0); stars.forEach(([x,y]) => star(x, y)); };
+      draw();
+      cv.onpointerdown = e => { const r = cv.getBoundingClientRect(); stars.push([(e.clientX - r.left) * cv.width / r.width, (e.clientY - r.top) * cv.height / r.height]); draw(); vib(30); };
+      $("markUndo").onclick = () => { stars.pop(); draw(); };
+      const close = res => { $("mark").hidden = true; cv.onpointerdown = null; URL.revokeObjectURL(u); done(res); };
+      $("markNo").onclick = () => close(null);
+      $("markOk").onclick = () => cv.toBlob(b => close(b || blob), "image/jpeg", .88);
+      $("mark").hidden = false;
+    };
+    img.onerror = ()=>{ URL.revokeObjectURL(u); done(blob); };
+    img.src = u;
+  });
+}
+async function addPhotos(c, files, kind){
+  for (const f of files){
+    let b = await shrink(f, 1600);
+    if (kind){ b = await markStars(b); if (!b) continue; }     // やめる → 足さない
+    c.photos.push({name: photoName(kind), blob: b, map: !!kind});
+  }
   dbPut(c); render();
 }
 
@@ -412,7 +450,7 @@ function render(){
       <div class="photos"></div>
       ${c.sent ? "" : `<form class="addno"><input placeholder="マシンNoを手で足す（読めなかったとき）" autocapitalize="characters" autocomplete="off" aria-label="マシンNoを手で足す"><button>足す</button></form>`}
       <input class="memo" placeholder="ひとこと（Teamsの文に足されます）" autocomplete="off" value="${esc(c.memo)}">
-      <div class="acts"><label class="pick">📷 写真を足す<input type="file" accept="image/*" capture="environment"></label><button class="del" aria-label="この案内を消す">✕ 消す</button></div>
+      <div class="acts"><label class="pick">📷 写真を足す<input type="file" accept="image/*" capture="environment"></label><label class="pick">🗺 置き場所の図（スクショ）<input type="file" accept="image/*" multiple data-map="1"></label><button class="del" aria-label="この案内を消す">✕ 消す</button></div>
       <div class="send"></div>`;
     const ul = el.querySelector(".its");
     c.items.forEach((x, i)=>{
@@ -445,7 +483,7 @@ function render(){
     el.querySelector(".memo").onchange = e => { c.memo = e.target.value.trim(); dbPut(c); };
     const an = el.querySelector(".addno");
     if (an) an.onsubmit = e => { e.preventDefault(); const v = an.querySelector("input").value.trim(); if (v) fixInto(c, v); };
-    el.querySelector(".acts input").onchange = e => { const f = [...e.target.files]; e.target.value = ""; if (f.length) addPhotos(c, f); };
+    el.querySelectorAll(".acts input").forEach(inp => inp.onchange = e => { const f = [...e.target.files]; e.target.value = ""; if (f.length) addPhotos(c, f, inp.dataset.map ? "置き場所" : ""); });
     el.querySelector(".del").onclick = ()=>{ if ((!c.sent || !c.placed) && !confirm(c.placed ? "この案内を消しますか？" : "まだ棚に置いていません。この案内を消しますか？")) return; CARDS.delete(c.id); dbDel(c.id); render(); };
     const send = el.querySelector(".send");
     const targets = [];
