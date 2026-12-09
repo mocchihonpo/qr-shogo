@@ -99,7 +99,9 @@ h2{font-size:14px;margin:6px 0 0;color:var(--muted)}
 form.addno{display:flex;gap:6px}
 form.addno input{flex:1;min-width:0;font-family:var(--f-code)}
 form.addno button{flex:0 0 auto}
-.list .ck{flex:0 0 26px;height:26px;border-radius:7px;border:2px solid var(--line);display:flex;align-items:center;justify-content:center;font-weight:700}
+.list .ck{flex:0 0 44px;width:44px;height:44px;min-height:44px;padding:0;border-radius:9px;border:2.5px solid var(--muted);background:var(--panel2);display:flex;align-items:center;justify-content:center;font-weight:700;font-size:22px;color:#fff}
+.list li.late .ck.on{background:var(--warn);border-color:var(--warn)}
+.list .tag.hand{background:#1b4e7a;border-color:#3d78ad}
 .list li.done .ck{background:var(--ok);border-color:var(--ok);color:#fff}
 .list .tag{font-size:11px;border:1px solid var(--line);border-radius:6px;padding:0 5px;margin-left:6px;white-space:nowrap}
 .list .m{font:700 13px var(--f-code)}
@@ -148,7 +150,7 @@ nav button.on{background:var(--accent);color:var(--accent-fg)}
     <div class="days" id="dayChips" role="group" aria-label="出荷リストの日"></div>
     <p class="note" id="listInfo"></p>
     <div class="sum"><div><span class="scName">移送</span><b id="nAll">0</b></div><div>届いた<b id="nGot">0</b></div><div>案内した<b id="nSent">0</b></div><div>まだ来ない<b id="nLeft">0</b></div></div>
-    <p class="note">箱を読むと、ここにチェックが付きます。まだ来ていない品物が上に並びます。</p>
+    <p class="note">届いた品物は、左の□をタップしてチェック。チェックした品物は「読む・送る」の送る案内に入ります（もう一度タップで外せます）。一覧に無い品物・分からない品物だけ、写真で読んでください。</p>
     <ul class="list" id="isoList"></ul>
   </section>
 
@@ -270,7 +272,7 @@ function newCard(tan){ const c = {id:newId(), tan:tan||"", items:[], photos:[], 
 
 /* ---- 読めた番号を案内に足す ---- */
 let lastCode = "", lastAt = 0;
-function handle(code, fromCam){
+function handle(code, fromCam, how){
   code = String(code||"").trim(); if (!code) return;
   const now = Date.now();
   if (fromCam && code === lastCode && now - lastAt < 3000) return;
@@ -294,7 +296,7 @@ function handle(code, fromCam){
     return;
   }
   const c = openCardFor(it.tan) || newCard(it.tan);
-  it.got = Date.now();
+  it.got = Date.now(); if (how) it.by = how;
   c.items.push(it); dbPut(c); render();
   // 届くはずの日（仕分処理の「1119移送」など）より遅れて届いたか、今見ている日の一覧の外か
   const exp = expDate(it.shiwake, it.day), late = exp && ymdNum(new Date()) > exp;
@@ -525,7 +527,8 @@ function renderList(){
   const iso = LISTDAY === "all" ? allIso : allIso.filter(r => dayOf(r) === want);
   // 読んだ品物（案内カードに入ったもの）＝届いた。送ったカードのもの＝案内した。後ろの01・011の違いは無視する
   const got = new Map(), sent = new Set();   // マシンNo → 届いた日
-  for (const c of CARDS.values()) for (const x of c.items){ const k = mbase(x.code) || norm(x.code); got.set(k, gotDay(x) || ymdNum(new Date(c.at))); if (c.sent) sent.add(k); }
+  const hand = new Set();
+  for (const c of CARDS.values()) for (const x of c.items){ const k = mbase(x.code) || norm(x.code); got.set(k, gotDay(x) || ymdNum(new Date(c.at))); if (c.sent) sent.add(k); if (x.by === "check") hand.add(k); }
   const key = r => mbase(r["マシンNo"]) || norm(r["マシンNo"]);
   const days = [...new Set(iso.map(r=>String(r["出荷日"]||"")))].sort();
   $("listInfo").textContent = DATA.at ? `出荷リスト ${days.map(dayTxt).join("・")} の${SCOPE==="all"?"全部":scName()+"分"}（読み込み ${DATA.at}）` : "設定タブで「シートから読み込む」を押してください";
@@ -538,7 +541,7 @@ function renderList(){
   const sorted = iso.slice().sort((a,b)=> (got.has(key(a))?1:0)-(got.has(key(b))?1:0) || tanN(a["担当者"]).localeCompare(tanN(b["担当者"])));
   let html = sorted.map(r=>{
     const k = key(r), g = got.has(k), s2 = sent.has(k), lt = lateOf(r);
-    return `<li class="${g && !lt ? "done" : ""}${lt ? " late" : ""}"><span class="ck">${g && !lt ? "✓" : ""}</span><span style="min-width:0;flex:1"><span class="m">${esc(r["マシンNo"])}</span>　${esc(r["形名"]||"")} ×${esc(r["数量"])}${g && !lt ? `<span class="tag">${s2 ? "案内済" : "届いた"}</span>` : ""}${lt ? `<span class="tag lt">${dTxt(lt)}に遅れて入荷</span>` : ""}<div class="s">${esc([whoLine(tanN(r["担当者"])), r["得意先名"], r["仕分処理"]].filter(Boolean).join("　"))}</div></span></li>`;
+    return `<li class="${g && !lt ? "done" : ""}${lt ? " late" : ""}"><button type="button" class="ck${g ? " on" : ""}" data-m="${esc(r["マシンNo"])}" aria-pressed="${g}" aria-label="${esc(r["マシンNo"])}が届いた">${g ? "✓" : ""}</button><span style="min-width:0;flex:1"><span class="m">${esc(r["マシンNo"])}</span>　${esc(r["形名"]||"")} ×${esc(r["数量"])}${g && !lt ? `<span class="tag">${s2 ? "案内済" : "届いた"}</span>` : ""}${g && hand.has(k) ? `<span class="tag hand">チェック</span>` : ""}${lt ? `<span class="tag lt">${dTxt(lt)}に遅れて入荷</span>` : ""}<div class="s">${esc([whoLine(tanN(r["担当者"])), r["得意先名"], r["仕分処理"]].filter(Boolean).join("　"))}</div></span></li>`;
   }).join("") || `<li class="note">${scName()}の品物はありません</li>`;
   // この日の一覧の予定日に届いた、ほかの日の一覧の品物（一覧外）
   if (LISTDAY !== "all"){
@@ -547,11 +550,25 @@ function renderList(){
     const mine = new Set(iso.map(key));
     const extra = ex ? (DATA.shukka||[]).filter(inScope).filter(r => !mine.has(key(r)) && got.get(key(r)) === ex) : [];
     if (extra.length) html += `<li class="note" style="margin-top:6px">一覧外：${dTxt(ex)}に届いた、ほかの日の分（${extra.length}件）</li>` + extra.map(r =>
-      `<li class="late"><span class="ck"></span><span style="min-width:0;flex:1"><span class="m">${esc(r["マシンNo"])}</span>　${esc(r["形名"]||"")} ×${esc(r["数量"])}<span class="tag lt">一覧外（${dayTxt(dayOf(r))}の分）</span><div class="s">${esc([whoLine(tanN(r["担当者"])), r["得意先名"], r["仕分処理"]].filter(Boolean).join("　"))}</div></span></li>`).join("");
+      `<li class="late"><button type="button" class="ck on" data-m="${esc(r["マシンNo"])}" aria-pressed="true" aria-label="${esc(r["マシンNo"])}のチェックを外す">✓</button><span style="min-width:0;flex:1"><span class="m">${esc(r["マシンNo"])}</span>　${esc(r["形名"]||"")} ×${esc(r["数量"])}<span class="tag lt">一覧外（${dayTxt(dayOf(r))}の分）</span><div class="s">${esc([whoLine(tanN(r["担当者"])), r["得意先名"], r["仕分処理"]].filter(Boolean).join("　"))}</div></span></li>`).join("");
   }
   $("isoList").innerHTML = html;
 }
 
+/* ---- 一覧のチェック：タップで「届いた」→ 送る案内に入る。もう一度タップで外す ---- */
+$("isoList").onclick = e => {
+  const b = e.target.closest("button.ck[data-m]"); if (!b) return;
+  audio();
+  const code = b.dataset.m, k = mbase(code) || norm(code);
+  const same = x => (mbase(x.code) || norm(x.code)) === k;
+  const c = [...CARDS.values()].find(o => o.items.some(same));
+  if (c){
+    if (c.sent){ showMsg(`${code} はもう案内を送っているので外せません`, "ng"); say("案内済みなので外せません"); return; }
+    c.items = c.items.filter(x => !same(x)); afterEdit(c);
+    vib(40); say("チェックを外しました"); return;
+  }
+  lastCode = ""; handle(code, false, "check");
+};
 $("dayChips").onclick = e => { const b = e.target.closest("button[data-day]"); if (!b) return; LISTDAY = b.dataset.day; save("iso.listday", LISTDAY); renderList(); };
 
 /* ---- 「担当者不明」の案内を、今のデータで調べ直して担当者ごとの案内へ移す ---- */
