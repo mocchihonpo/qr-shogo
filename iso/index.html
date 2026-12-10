@@ -301,6 +301,16 @@ let lastCode = "", lastAt = 0;
 let JUST = null;   // いま読んだ品物 {code, photo}：次の品物を読むまで目印を付ける
 function handle(code, fromCam, how){
   code = String(code||"").trim(); if (!code) return;
+  // 棚のQR・バーコード（担当者番号・「お引き取り」など）を読んだら、いま読んだ品物の案内をその棚に置く
+  if (how !== "check" && window.TanaOku && TanaOku.isShelf(code)){
+    if (fromCam && code === lastCode && Date.now() - lastAt < 3000) return;
+    lastCode = code; lastAt = Date.now();
+    const open = [...CARDS.values()].filter(c => !c.sent || !c.placed);
+    const isJ = c => JUST && ((JUST.code && c.items.some(x => mbase(x.code) === mbase(JUST.code) || norm(x.code) === norm(JUST.code))) || (JUST.photo && c.photos.some(p => p.name === JUST.photo)));
+    const c = open.find(isJ) || open.filter(c => !c.placed).sort((a,b)=>b.at-a.at)[0];
+    if (!c){ beep("dup"); status("var(--warn)", `棚のQR・バーコードです（${TanaOku.shelfOf(code)}）`, "先に品物を読んでから、棚のQR・バーコードを読んでください"); say("先に品物を読んでください"); return; }
+    beep("ok"); vib(80); placeCard(c, code); return;
+  }
   const now = Date.now();
   if (fromCam && code === lastCode && now - lastAt < 3000) return;
   lastCode = code; lastAt = now;
@@ -537,9 +547,9 @@ function fixInto(c, code){
   } else if (c.items.length || c.photos.length || c.sent) dbPut(c); else { CARDS.delete(c.id); dbDel(c.id); }
   render();
 }
-function placeCard(c){
+function placeCard(c, shelf){
   const p = PEOPLE.get(c.tan) || {};
-  TanaOku.open({
+  TanaOku.open({ tan: shelf || "",
     title: `移送品　${c.tan ? (san(p.name) || "担当 " + c.tan) + "の案内" : "担当者未定の案内"}`,
     how: "移送品あんない",
     mnos: c.items.map(x => ({mno:x.code, tan:x.tan || c.tan || "", note: x.nodata ? "データ照合なし" : ""})),

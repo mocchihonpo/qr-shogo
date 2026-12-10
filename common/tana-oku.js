@@ -80,8 +80,11 @@
   const san = s => s ? (/(さん|様)$/.test(s) ? s : s + "さん") : "";
   // 棚のQR・バーコードの中身：担当者番号（例 112206、TANA:112206、バーコードの *112206* や A112206A も可）
   const tanClean = s => String(s||"").normalize("NFKC").trim().replace(/^TANA[:：]?/i,"").replace(/^[*A-D]|[*A-D]$/gi,"").replace(/\s/g,"");
-  const looksTan = s => /^\d{3,6}$/.test(tanClean(s));
-  const tanOf = s => tanClean(s).replace(/\D/g,"");
+  // 担当者番号（3〜6桁）のほかに、「お引き取り」のような名前の付いた棚のQRも棚として受け付ける（マシンNoは除く）
+  const isMno = c => /^[A-Z0-9]{3}-?[A-Z][A-Z0-9]\d{3}/i.test(c);
+  const looksTan = s => { const c = tanClean(s); if (/^\d{3,6}$/.test(c)) return true;
+    return !!c && c.length <= 20 && !isMno(c) && (/^TANA[:：]/i.test(String(s||"").normalize("NFKC").trim()) || /[^\x00-\x7F]/.test(c)); };
+  const tanOf = s => { const c = tanClean(s); return /\d/.test(c) && /^[\d\-\s]+$/.test(c) ? c.replace(/\D/g,"") : c; };
 
   /* ---- 中継（棚在庫_記録） ---- */
   function conf(){ const s = load("tana.set", {}); return {url:s.url||"", key:s.key||"mocchi2026"}; }
@@ -282,8 +285,8 @@
     };
     renderDan(); refresh();
     if (!conf().url) msg('担当棚カメラの設定に、棚在庫_記録のURLと合言葉が入っていません。先に<a href="../tana/">担当棚カメラ</a>の設定で入れてください。', "ng");
-    startCam();
+    if (O.tan){ setTan(O.tan, true); showTap("📷 違う棚のときは、タップして読み直す<small>いま読んだ棚：" + esc(tanOf(O.tan)) + "</small>"); } else startCam();
     return {close};
   }
-  window.TanaOku = {open};
+  window.TanaOku = {open, isShelf: looksTan, shelfOf: tanOf};
 })();
