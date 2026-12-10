@@ -313,12 +313,12 @@ function handle(code, fromCam, how){
   const already = [...CARDS.values()].find(c => !c.sent && c.items.some(same));
   if (already){ beep("dup"); vib(60); status("var(--warn)", "もう入っています", `${it ? it.code : code}　${whoLine(already.tan)}`); say("もう読みました"); return; }
   if (!it){
-    // データに無い番号でも止めない。照合の結果（データなし）は品物に印として残し、担当者は棚のQRで決める
+    // データに無い番号でも止めない。照合の結果（データなし）は品物に印として残し、担当者は棚のQR・バーコードで決める
     beep("dup"); vib(80);
     const c = openCardFor("") || newCard("");
     c.items.push({code, kata:"", qty:"", cust:"", order:"", shiwake:"", day:"", iso:false, got:Date.now(), nodata:true});
     JUST = {code}; dbPut(c); render(); if (!fromCam) showJust();
-    status("var(--idle)", `読みました：${code}`, "担当者は、棚に置くときに棚のQRで決まります");
+    status("var(--idle)", `読みました：${code}`, "担当者は、棚に置くときに棚のQR・バーコードで決まります");
     say("読みました");
     return;
   }
@@ -346,7 +346,7 @@ const dTxt = n => n ? `${Math.floor(n/100)%100}/${n%100}` : "";
 const gotDay = x => x.got ? ymdNum(new Date(x.got)) : 0;
 
 function whoLine(tan){
-  if (!tan) return "担当者は棚のQRで決める";
+  if (!tan) return "担当者は棚のQR・バーコードで決める";
   const p = PEOPLE.get(tan);
   if (!p) return `担当 ${tan}`;
   return `${san(p.name) || "担当 "+tan}${p.asst ? "（アシスタント " + san(p.asst) + "）" : ""}`;
@@ -460,7 +460,7 @@ function render(){
     const just = !c.sent && JUST && (c.items.some(isJ) || (JUST.photo && c.photos.some(p => p.name === JUST.photo)));
     const el = document.createElement("div"); el.className = "card" + (c.sent ? " sent" : "") + (just ? " just" : "");
     el.innerHTML = `
-      <div class="who"><b>${esc(c.tan ? (san(p.name) || "担当 " + c.tan) : "担当者は棚のQRで決める")}<small>${esc(p.asst ? "アシスタント " + san(p.asst) : (c.tan && !p.name ? "担当者表に無い番号です" : ""))}</small></b>
+      <div class="who"><b>${esc(c.tan ? (san(p.name) || "担当 " + c.tan) : "担当者は棚のQR・バーコードで決める")}<small>${esc(p.asst ? "アシスタント " + san(p.asst) : (c.tan && !p.name ? "担当者表に無い番号です" : ""))}</small></b>
         <input class="tan" value="${esc(c.tan)}" placeholder="担当者番号" inputmode="numeric" aria-label="担当者番号"></div>
       ${just ? `<span class="justmark">📍 いま読んだ品物はここ</span>` : ""}
       ${c.placed ? `<span class="placedmark">🗄 ${esc(c.placed.tan)}${c.placed.name ? " " + esc(c.placed.name) : ""}　${c.placed.dan ? (c.placed.dan==="床" ? "床置き" : esc(c.placed.dan) + "段目") : "段未定"} に置いた</span>` : ""}
@@ -516,10 +516,10 @@ function render(){
       b.onclick = ()=>{ c.memo = el.querySelector(".memo").value.trim(); shareCard(c, who, to); };
       send.append(b);
     });
-    // 棚に置く：棚のQR → 段 → 棚在庫（担当棚カメラと同じシート）。担当者は棚のQRで決まる
+    // 棚に置く：棚のQR → 段 → 棚在庫（担当棚カメラと同じシート）。担当者は棚のQR・バーコードで決まる
     if (c.items.length || c.photos.length){
       const t = document.createElement("button");
-      t.className = "oku"; t.textContent = c.placed ? "🗄 棚を直す（もう一度置く）" : "🗄 棚に置く（棚のQRを読む）";
+      t.className = "oku"; t.textContent = c.placed ? "🗄 棚を直す（もう一度置く）" : "🗄 棚に置く（棚のQR・バーコードを読む）";
       t.onclick = ()=> placeCard(c);
       send.append(t);
     }
@@ -943,7 +943,7 @@ async function ocrPhoto(file){
   if (!code){
     beep("dup"); vib(80);
     const c = openCardFor("") || newCard(""); const nm = photoName(); c.photos.push({name: nm, blob}); JUST = {photo: nm}; dbPut(c); render(); showJust();
-    status("var(--idle)", "写真で残しました", "マシンNoは読めませんでしたが、写真を案内に入れました。棚に置くときに棚のQRで担当者が決まります" + (cands.length ? "（読めた文字：" + cands.slice(0,3).join("、") + "）" : ""));
+    status("var(--idle)", "写真で残しました", "マシンNoは読めませんでしたが、写真を案内に入れました。棚に置くときに棚のQR・バーコードで担当者が決まります" + (cands.length ? "（読めた文字：" + cands.slice(0,3).join("、") + "）" : ""));
     return;
   }
   handle(code, false);
@@ -963,7 +963,7 @@ document.querySelectorAll("nav button").forEach(b => b.onclick = ()=>{
 $("tapStart").onclick = startCam;
 $("manualForm").onsubmit = e => { e.preventDefault(); const v = $("manualIn").value; $("manualIn").value = ""; audio(); handle(cleanCode(v), false); };
 $("ocrPhoto").onchange = e => { const f = e.target.files[0]; e.target.value = ""; if (f) ocrPhoto(f); };
-$("photoOnly").onchange = e => { const f = [...e.target.files]; e.target.value = ""; if (!f.length) return; const c = openCardFor("") || newCard(""); addPhotos(c, f); status("var(--idle)", "写真で残しました", "棚に置くときに棚のQRで担当者が決まります（番号を入れてもOK）"); };
+$("photoOnly").onchange = e => { const f = [...e.target.files]; e.target.value = ""; if (!f.length) return; const c = openCardFor("") || newCard(""); addPhotos(c, f); status("var(--idle)", "写真で残しました", "棚に置くときに棚のQR・バーコードで担当者が決まります（番号を入れてもOK）"); };
 $("zoom").onclick = ()=> $("zoom").hidden = true;
 $("voiceOn").checked = VOICE;
 $("voiceOn").onchange = e => { VOICE = e.target.checked; save("iso.voice", VOICE); if (VOICE) say("音声案内をオンにしました"); };

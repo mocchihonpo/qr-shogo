@@ -1,6 +1,6 @@
 /* 棚に置く（入荷品カメラ・移送品あんない 共通）
  *
- *   担当者の棚のQRを読む → 段を選ぶ → 「この棚に置く」
+ *   担当者の棚のQR・バーコードを読む → 段を選ぶ → 「この棚に置く」
  *   → 担当棚カメラと同じ「棚在庫」シートに記録する（中継：棚在庫_記録）。
  *   URL・合言葉は、担当棚カメラの設定（tana.set）をそのまま使う。
  *
@@ -44,6 +44,8 @@
   .to-st{border-radius:12px;padding:10px 12px;background:#3a3f66;text-align:center}
   .to-st b{display:block;font-size:20px}
   .to-st span{font-size:13px}
+  .to-photo{display:flex;align-items:center;justify-content:center;min-height:46px;border-radius:10px;background:#1b4e7a;border:1.5px solid #3d78ad;font-weight:700;cursor:pointer;text-align:center;padding:4px 8px}
+  .to-photo input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
   .to-man{display:flex;gap:6px}.to-man input{flex:1}.to-man button{flex:0 0 auto}
   .to-dan{display:grid;grid-template-columns:repeat(7,1fr);gap:5px}
   .to-dan button{padding:0;font-size:14px;min-height:46px}
@@ -76,8 +78,10 @@
     return "";
   }
   const san = s => s ? (/(さん|様)$/.test(s) ? s : s + "さん") : "";
-  const looksTan = s => /^\d{3,6}$/.test(String(s||"").normalize("NFKC").trim()) || /^TANA[:：]?\d{3,6}/i.test(String(s||"").trim());
-  const tanOf = s => String(s||"").normalize("NFKC").replace(/^TANA[:：]?/i,"").replace(/\D/g,"");
+  // 棚のQR・バーコードの中身：担当者番号（例 112206、TANA:112206、バーコードの *112206* や A112206A も可）
+  const tanClean = s => String(s||"").normalize("NFKC").trim().replace(/^TANA[:：]?/i,"").replace(/^[*A-D]|[*A-D]$/gi,"").replace(/\s/g,"");
+  const looksTan = s => /^\d{3,6}$/.test(tanClean(s));
+  const tanOf = s => tanClean(s).replace(/\D/g,"");
 
   /* ---- 中継（棚在庫_記録） ---- */
   function conf(){ const s = load("tana.set", {}); return {url:s.url||"", key:s.key||"mocchi2026"}; }
@@ -99,15 +103,33 @@
 
   /* ---- QRを読む ---- */
   let detector = null;
-  try{ if ("BarcodeDetector" in window) detector = new BarcodeDetector({formats:["qr_code","code_128","code_39"]}); }catch(e){ try{ detector = new BarcodeDetector({formats:["qr_code"]}); }catch(e2){ detector = null; } }
+  try{ if ("BarcodeDetector" in window) detector = new BarcodeDetector({formats:["qr_code","code_128","code_39","itf","ean_13","ean_8","codabar","data_matrix"]}); }catch(e){ try{ detector = new BarcodeDetector({formats:["qr_code"]}); }catch(e2){ detector = null; } }
   function loadScript(src){ return new Promise((ok,ng)=>{ const sc = document.createElement("script"); sc.src = src; sc.onload = ok; sc.onerror = ng; document.head.appendChild(sc); }); }
-  async function decode(cv){
+  // QRを読む部品：iPhoneのSafariには標準の読み取り（BarcodeDetector）が無いので、ZXing と jsQR を読み込んで使う
+  let libs = null;
+  function loadLibs(){
+    if (!libs) libs = Promise.all([
+      window.ZXingWASM ? 0 : loadScript("https://cdn.jsdelivr.net/npm/zxing-wasm@2.2.4/dist/iife/reader/index.js").catch(()=>{}),
+      window.jsQR ? 0 : loadScript("https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js").catch(()=>{})
+    ]);
+    return libs;
+  }
+  // 真ん中（枠のあたり）を切り出す
+  function crop(cv, k){
+    const w = Math.round(cv.width*k), h = Math.round(cv.height*k), c = document.createElement("canvas");
+    c.width = w; c.height = h; c.getContext("2d",{willReadFrequently:true}).drawImage(cv, (cv.width-w)/2, (cv.height-h)/2, w, h, 0, 0, w, h); return c;
+  }
+  async function decode1(cv){
     if (detector){ try{ const r = await detector.detect(cv); if (r && r.length) return r.map(x=>x.rawValue); }catch(e){} }
     const img = cv.getContext("2d",{willReadFrequently:true}).getImageData(0,0,cv.width,cv.height);
-    if (window.ZXingWASM){ try{ const r = await ZXingWASM.readBarcodes(img, {formats:["QRCode","Code128","Code39"], tryHarder:true, maxNumberOfSymbols:4}); return (r||[]).filter(x=>x.isValid && x.text).map(x=>x.text); }catch(e){} }
-    if (!window.jsQR){ try{ await loadScript("https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"); }catch(e){} }
-    if (window.jsQR){ const r = jsQR(img.data, cv.width, cv.height, {inversionAttempts:"dontInvert"}); if (r) return [r.data]; }
+    if (window.ZXingWASM){ try{ const r = await ZXingWASM.readBarcodes(img, {formats:["QRCode","Code128","Code39","ITF","EAN-13","EAN-8","Codabar","DataMatrix"], tryHarder:true, maxNumberOfSymbols:4}); const t = (r||[]).filter(x=>x.isValid && x.text).map(x=>x.text); if (t.length) return t; }catch(e){} }
+    if (window.jsQR){ const r = jsQR(img.data, cv.width, cv.height, {inversionAttempts:"attemptBoth"}); if (r && r.data) return [r.data]; }
     return [];
+  }
+  async function decode(cv){
+    await loadLibs();
+    let r = await decode1(cv); if (r.length) return r;
+    r = await decode1(crop(cv, .6)); return r;   // 小さく写っているときは真ん中を大きくして読む
   }
 
   /* ---- 画面 ---- */
@@ -125,8 +147,9 @@
         <div class="s">${esc(O.title)}</div>
         <div class="m">${mnoTxt.length ? esc(mnoTxt.join("、")) : "（マシンNoなし・写真で残します）"}</div>
         ${O.memo ? `<div class="s">${esc(O.memo)}</div>` : ""}</div></div>
-      <div class="to-cam"><video playsinline muted></video><div class="fr"></div><button class="tap">📷 タップして棚のQRを読む<small>担当者の棚に貼ってあるQRを枠に入れてください</small></button></div>
-      <div class="to-st"><b>棚のQRを読んでください</b><span>QRを読むと担当者が決まります</span></div>
+      <div class="to-cam"><video playsinline muted></video><div class="fr"></div><button class="tap">📷 タップして棚のQR・バーコードを読む<small>担当者の棚に貼ってあるQRかバーコードを枠に入れてください</small></button></div>
+      <div class="to-st"><b>棚のQR・バーコードを読んでください</b><span>QRを読むと担当者が決まります</span></div>
+      <label class="to-photo">📸 カメラで撮って読む（映像で読めないとき）<input type="file" accept="image/*" capture="environment"></label>
       <form class="to-man"><input inputmode="numeric" placeholder="QRが読めないとき：担当者番号" aria-label="担当者番号"><button>決める</button></form>
       <div><p class="to-note" style="margin-bottom:4px">段（<b>下から</b>数える。いちばん下が1段）</p><div class="to-dan"></div></div>
       <div class="to-warn" hidden></div>
@@ -143,7 +166,7 @@
     function where(){ return `${st.tan}${nameOf(st.tan) ? " " + san(nameOf(st.tan)) : ""}　${st.dan==="床" ? "床置き" : st.dan==="未定" ? "段未定" : st.dan + "段目"}`; }
     function refresh(){
       q(".to-go").disabled = !st.tan || st.busy;
-      q(".to-go").textContent = st.tan ? `${where()} に置く` : "先に棚のQRを読んでください";
+      q(".to-go").textContent = st.tan ? `${where()} に置く` : "先に棚のQR・バーコードを読んでください";
       // 台帳の担当者と違うときは、止めずに知らせるだけ
       const diff = st.tan ? O.mnos.filter(x => x.tan && x.tan !== st.tan) : [];
       const w = q(".to-warn"); w.hidden = !diff.length;
@@ -152,7 +175,7 @@
     function setTan(t, byQR){
       t = tanOf(t); if (!t) return;
       st.tan = t; st.qr = !!byQR; sOK(); vib(60);
-      status("#2f6f4b", where(), byQR ? "棚のQRで決まりました。段を選んで「置く」を押してください" : "番号で決めました。段を選んで「置く」を押してください");
+      status("#2f6f4b", where(), byQR ? "棚のQR・バーコードで決まりました。段を選んで「置く」を押してください" : "番号で決めました。段を選んで「置く」を押してください");
       say(`${nameOf(t) ? san(nameOf(t)) : t}の棚です。段を選んでください`);
       refresh();
     }
@@ -178,7 +201,7 @@
       }catch(e){ starting = false; showTap("カメラを使えませんでした<small>" + esc(camWhy(e)) + "。番号を下に入れても決められます</small>"); return; }
       if (!bg.isConnected){ stopCam(); starting = false; return; }
       video.srcObject = stream; await video.play().catch(()=>{});
-      stream.getVideoTracks().forEach(tr => tr.onended = () => { if (running){ stopCam(); showTap("📷 タップして棚のQRを読む<small>カメラが止まりました。もう一度タップ</small>"); } });
+      stream.getVideoTracks().forEach(tr => tr.onended = () => { if (running){ stopCam(); showTap("📷 タップして棚のQR・バーコードを読む<small>カメラが止まりました。もう一度タップ</small>"); } });
       t.hidden = true; t.classList.remove("busy");
       running = true; starting = false; loop();
     }
@@ -192,6 +215,7 @@
         try{
           const codes = await decode(work);
           const t = codes.find(looksTan);
+          if (!t && codes.length) status("#7a5a14", "読めましたが、担当者番号ではありません", codes[0].slice(0, 40));
           if (t && tanOf(t) !== lastCode){ lastCode = tanOf(t); setTan(t, true); stopCam(); showTap("📷 読み直す<small>違う棚だったときは、もう一度タップ</small>"); return; }
         }catch(e){}
       }
@@ -202,6 +226,20 @@
     q(".tap").onclick = e => { e.preventDefault(); lastCode = ""; startCam(); };
     // 動画の上をタップしても読み直せるように
     q(".to-cam").addEventListener("click", e => { if (e.target === video || e.target.classList.contains("fr")) { if (!running) { lastCode = ""; startCam(); } } });
+    // 写真から棚のQR・バーコードを読む
+    q(".to-photo input").onchange = async e => {
+      const f = e.target.files && e.target.files[0]; e.target.value = ""; if (!f) return;
+      status("#3a3f66", "写真のQRを読んでいます…", "");
+      try{
+        const u = URL.createObjectURL(f), im = new Image();
+        await new Promise((ok, ng) => { im.onload = ok; im.onerror = ng; im.src = u; });
+        const k = Math.min(1, 1600/Math.max(im.naturalWidth, im.naturalHeight)), c = document.createElement("canvas");
+        c.width = Math.round(im.naturalWidth*k); c.height = Math.round(im.naturalHeight*k); c.getContext("2d",{willReadFrequently:true}).drawImage(im, 0, 0, c.width, c.height); URL.revokeObjectURL(u);
+        const codes = await decode(c), t = codes.find(looksTan);
+        if (t){ stopCam(); setTan(t, true); showTap("📷 読み直す<small>違う棚だったときは、もう一度タップ</small>"); }
+        else { sNG(); status("#7a2a24", codes.length ? "担当者番号のQRではありません" : "QR・バーコードが見つかりませんでした", codes.length ? codes[0].slice(0,40) : "QRかバーコードが大きく、まっすぐ写るように撮ってください"); }
+      }catch(err){ sNG(); status("#7a2a24", "写真を開けませんでした", ""); }
+    };
     q(".to-man").onsubmit = e => { e.preventDefault(); const v = q(".to-man input").value; q(".to-man input").value = ""; setTan(v, false); };
     q(".to-dan").onclick = e => { const b = e.target.closest("button[data-d]"); if (!b) return; st.dan = b.dataset.d; save("tanaoku.dan", st.dan); renderDan(); refresh(); if (st.tan) status("#2f6f4b", where(), "「置く」を押してください"); say(st.dan==="床"?"床置き":st.dan==="未定"?"段未定":st.dan+"段目"); };
     q(".to-go").onclick = async () => {
