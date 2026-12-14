@@ -556,7 +556,7 @@ function placeCard(c, shelf){
     photos: c.photos.map(ph => ph.blob), memo: c.memo, ocr: false,
     onDone: r => {
       c.placed = {tan:r.tan, name:r.name ? san(r.name) : "", dan:r.dan, at:Date.now()};
-      if (!c.tan){ c.tan = r.tan; }       // 担当者未定だった案内は、棚の担当者に決まる
+      if (!c.tan && !r.label){ c.tan = r.tan; }       // 担当者未定だった案内は、棚の担当者に決まる（仮置き場・お引き取り・パレットは担当者にしない）
       dbPut(c); render(); showMsg(`棚に置きました（${r.tan}）`, "ok");
     }
   });

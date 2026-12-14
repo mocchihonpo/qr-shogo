@@ -1,6 +1,6 @@
 /* 棚に置く（入荷品カメラ・移送品あんない 共通）
  *
- *   担当者の棚のQR・バーコードを読む → 段を選ぶ → 「この棚に置く」
+ *   担当者の棚（または 仮置き場KARI1〜3・お引き取りHIKITORI・パレットPALLET）のQR・バーコードを読む → 段を選ぶ → 「この棚に置く」
  *   → 担当棚カメラと同じ「棚在庫」シートに記録する（中継：棚在庫_記録）。
  *   URL・合言葉は、担当棚カメラの設定（tana.set）をそのまま使う。
  *
@@ -19,6 +19,8 @@
   const save = (k, v) => { try{ localStorage.setItem(k, JSON.stringify(v)); }catch(e){} };
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
   const DANS = ["1","2","3","4","5","床","未定"];
+  // 担当者番号が分からない／ない置き場のワンタップ入力
+  const SPOT_BTNS = [["KARI1","仮置き1"],["KARI2","仮置き2"],["KARI3","仮置き3"],["HIKITORI","お引き取り"],["PALLET","パレット"]];
 
   /* ---- 見た目 ---- */
   const css = `
@@ -47,6 +49,9 @@
   .to-photo{display:flex;align-items:center;justify-content:center;min-height:46px;border-radius:10px;background:#1b4e7a;border:1.5px solid #3d78ad;font-weight:700;cursor:pointer;text-align:center;padding:4px 8px}
   .to-photo input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
   .to-man{display:flex;gap:6px}.to-man input{flex:1}.to-man button{flex:0 0 auto}
+  .to-spot{display:grid;grid-template-columns:repeat(5,1fr);gap:5px}
+  .to-spot button{padding:0 2px;font-size:12px;min-height:44px;background:#3a2f57;border-color:#6b4f9a}
+  .to-spot button.on{background:#d9b8ff;color:#1e0f33;border-color:#d9b8ff}
   .to-dan{display:grid;grid-template-columns:repeat(7,1fr);gap:5px}
   .to-dan button{padding:0;font-size:14px;min-height:46px}
   .to-dan button small{display:block;font-size:9px;font-weight:400;line-height:1.1}
@@ -80,11 +85,20 @@
   const san = s => s ? (/(さん|様)$/.test(s) ? s : s + "さん") : "";
   // 棚のQR・バーコードの中身：担当者番号（例 112206、TANA:112206、バーコードの *112206* や A112206A も可）
   const tanClean = s => String(s||"").normalize("NFKC").trim().replace(/^TANA[:：]?/i,"").replace(/^[*A-D]|[*A-D]$/gi,"").replace(/\s/g,"");
-  // 担当者番号（3〜6桁）のほかに、「お引き取り」のような名前の付いた棚のQRも棚として受け付ける（マシンNoは除く）
+  // 担当者番号（3〜6桁）のほかに、置き場も棚として受け付ける（マシンNoは除く）
+  //   仮置き場 KARI1・KARI2・KARI3 ／ お引き取り HIKITORI ／ パレット PALLET・PALLET3・PL-03・パレット3 など
   const isMno = c => /^[A-Z0-9]{3}-?[A-Z][A-Z0-9]\d{3}/i.test(c);
-  const looksTan = s => { const c = tanClean(s); if (/^\d{3,6}$/.test(c)) return true;
+  const SPOTS = [
+    {re:/^KARI([123])$/, id:m => "KARI" + m[1], label:m => "仮置き場" + m[1]},
+    {re:/^(?:HIKITORI|お引き?取り?)$/, id:()=>"HIKITORI", label:()=>"お引き取り"},
+    {re:/^(?:PALLET|PALET|PAL|PL|パレット)[-_ ]?([A-Z0-9\-]{0,8})$/, id:m => "PALLET" + (m[1] ? "-" + m[1].replace(/^-/,"") : ""), label:m => "パレット" + (m[1] ? " " + m[1].replace(/^-/,"") : "")}
+  ];
+  const spotClean = s => String(s||"").normalize("NFKC").trim().replace(/^TANA[:：]?/i,"").replace(/\s+/g," ").toUpperCase();
+  function spotOf(s){ const c = spotClean(s); for (const sp of SPOTS){ const m = c.match(sp.re); if (m) return {id:sp.id(m), label:sp.label(m)}; } return null; }
+  const looksTan = s => { if (spotOf(s)) return true; const c = tanClean(s); if (/^\d{3,6}$/.test(c)) return true;
     return !!c && c.length <= 20 && !isMno(c) && (/^TANA[:：]/i.test(String(s||"").normalize("NFKC").trim()) || /[^\x00-\x7F]/.test(c)); };
-  const tanOf = s => { const c = tanClean(s); return /\d/.test(c) && /^[\d\-\s]+$/.test(c) ? c.replace(/\D/g,"") : c; };
+  const tanOf = s => { const sp = spotOf(s); if (sp) return sp.id; const c = tanClean(s); return /\d/.test(c) && /^[\d\-\s]+$/.test(c) ? c.replace(/\D/g,"") : c; };
+  const spotLabel = t => { const sp = spotOf(t); return sp ? sp.label : ""; };
 
   /* ---- 中継（棚在庫_記録） ---- */
   function conf(){ const s = load("tana.set", {}); return {url:s.url||"", key:s.key||"mocchi2026"}; }
@@ -153,7 +167,8 @@
       <div class="to-cam"><video playsinline muted></video><div class="fr"></div><button class="tap">📷 タップして棚のQR・バーコードを読む<small>担当者の棚に貼ってあるQRかバーコードを枠に入れてください</small></button></div>
       <div class="to-st"><b>棚のQR・バーコードを読んでください</b><span>QRを読むと担当者が決まります</span></div>
       <label class="to-photo">📸 カメラで撮って読む（映像で読めないとき）<input type="file" accept="image/*" capture="environment"></label>
-      <form class="to-man"><input inputmode="numeric" placeholder="QRが読めないとき：担当者番号" aria-label="担当者番号"><button>決める</button></form>
+      <div class="to-spot"></div>
+      <form class="to-man"><input inputmode="numeric" placeholder="QRが読めないとき：担当者番号（パレットは PALLET3 のように）" aria-label="担当者番号"><button>決める</button></form>
       <div><p class="to-note" style="margin-bottom:4px">段（<b>下から</b>数える。いちばん下が1段）</p><div class="to-dan"></div></div>
       <div class="to-warn" hidden></div>
       <button class="to-go" disabled>この棚に置く</button>
@@ -166,12 +181,19 @@
     function status(color, big, sub){ const s = q(".to-st"); s.style.background = color; s.innerHTML = `<b>${esc(big)}</b><span>${esc(sub||"")}</span>`; }
     function msg(t, cls){ const m = q(".to-msg"); m.hidden = false; m.className = "to-msg " + (cls||""); m.innerHTML = t; }
     function renderDan(){ q(".to-dan").innerHTML = DANS.map(d => `<button type="button" data-d="${d}" class="${st.dan===d?"on":""}">${d==="床"?"床":d==="未定"?"未定":d+"段"}${d==="1"?"<small>いちばん下</small>":""}</button>`).join(""); }
-    function where(){ return `${st.tan}${nameOf(st.tan) ? " " + san(nameOf(st.tan)) : ""}　${st.dan==="床" ? "床置き" : st.dan==="未定" ? "段未定" : st.dan + "段目"}`; }
+    const isSpot = () => !!spotLabel(st.tan);
+    function where(){
+      if (isSpot()) return spotLabel(st.tan);
+      return `${st.tan}${nameOf(st.tan) ? " " + san(nameOf(st.tan)) : ""}　${st.dan==="床" ? "床置き" : st.dan==="未定" ? "段未定" : st.dan + "段目"}`;
+    }
+    function renderSpots(){ q(".to-spot").innerHTML = SPOT_BTNS.map(([c,t]) => `<button type="button" data-s="${c}" class="${st.tan && (st.tan===c || (c==="PALLET" && /^PALLET/.test(st.tan))) ? "on" : ""}">${t}</button>`).join(""); }
     function refresh(){
+      q(".to-dan").parentElement.hidden = isSpot();
+      renderSpots();
       q(".to-go").disabled = !st.tan || st.busy;
       q(".to-go").textContent = st.tan ? `${where()} に置く` : "先に棚のQR・バーコードを読んでください";
       // 台帳の担当者と違うときは、止めずに知らせるだけ
-      const diff = st.tan ? O.mnos.filter(x => x.tan && x.tan !== st.tan) : [];
+      const diff = st.tan && !isSpot() ? O.mnos.filter(x => x.tan && x.tan !== st.tan) : [];
       const w = q(".to-warn"); w.hidden = !diff.length;
       if (diff.length) w.textContent = `⚠ データの担当者は ${[...new Set(diff.map(x=>x.tan))].map(t=>t + (nameOf(t) ? " " + san(nameOf(t)) : "")).join("、")} です。違っていても、このまま置けます（データに印を残します）`;
     }
@@ -179,7 +201,8 @@
       t = tanOf(t); if (!t) return;
       st.tan = t; st.qr = !!byQR; sOK(); vib(60);
       status("#2f6f4b", where(), byQR ? "棚のQR・バーコードで決まりました。段を選んで「置く」を押してください" : "番号で決めました。段を選んで「置く」を押してください");
-      say(`${nameOf(t) ? san(nameOf(t)) : t}の棚です。段を選んでください`);
+      if (spotLabel(t)){ status("#2f6f4b", where(), "置き場が決まりました。「置く」を押してください"); say(`${spotLabel(t)}です`); }
+      else say(`${nameOf(t) ? san(nameOf(t)) : t}の棚です。段を選んでください`);
       refresh();
     }
     let starting = false;
@@ -243,13 +266,15 @@
         else { sNG(); status("#7a2a24", codes.length ? "担当者番号のQRではありません" : "QR・バーコードが見つかりませんでした", codes.length ? codes[0].slice(0,40) : "QRかバーコードが大きく、まっすぐ写るように撮ってください"); }
       }catch(err){ sNG(); status("#7a2a24", "写真を開けませんでした", ""); }
     };
+    q(".to-spot").onclick = e => { const b = e.target.closest("button[data-s]"); if (!b) return; stopCam(); lastCode = ""; setTan(b.dataset.s, false); showTap("📷 読み直す<small>違う棚だったときは、もう一度タップ</small>"); };
     q(".to-man").onsubmit = e => { e.preventDefault(); const v = q(".to-man input").value; q(".to-man input").value = ""; setTan(v, false); };
     q(".to-dan").onclick = e => { const b = e.target.closest("button[data-d]"); if (!b) return; st.dan = b.dataset.d; save("tanaoku.dan", st.dan); renderDan(); refresh(); if (st.tan) status("#2f6f4b", where(), "「置く」を押してください"); say(st.dan==="床"?"床置き":st.dan==="未定"?"段未定":st.dan+"段目"); };
     q(".to-go").onclick = async () => {
       if (!st.tan || st.busy) return;
       if (!conf().url){ msg('担当棚カメラの設定に、棚在庫_記録のURLと合言葉を入れてください。<a href="../tana/">担当棚カメラを開く</a>', "ng"); return; }
       st.busy = true; refresh(); const go = q(".to-go"); go.textContent = "シートに書いています…";
-      const dan = st.dan === "未定" ? "" : st.dan, name = nameOf(st.tan);
+      const spot = spotLabel(st.tan);
+      const dan = spot || st.dan === "未定" ? "" : st.dan, name = spot || nameOf(st.tan);
       try{
         let items = O.mnos.filter(x=>x.mno), photo = "", data = O.photos[0] ? await b64(O.photos[0]) : "";
         // マシンNoが無いときは、写真をAIで読んでみる
@@ -266,14 +291,14 @@
             catch(e){ try{ photo = (await post({action:"ocr", data, keepPhoto:true, tan:st.tan, dan})).photo || ""; }catch(e2){} }
           }
           go.textContent = "シートに書いています…";
-          const how = x => [O.how, x.note, x.tan && x.tan !== st.tan ? "台帳と担当違い(" + x.tan + ")" : ""].filter(Boolean).join("・");
+          const how = x => [O.how, x.note, !spot && x.tan && x.tan !== st.tan ? "台帳と担当違い(" + x.tan + ")" : ""].filter(Boolean).join("・");
           const j = await post({action:"save", tan:st.tan, name, dan, photo, items: items.map(x=>({mno:x.mno, how:how(x), photo}))});
-          r = {tan:st.tan, name, dan, added:j.added, moved:j.moved, same:j.same, photo, mnos:items.map(x=>x.mno)};
+          r = {tan:st.tan, name:spot ? "" : name, label:spot, dan, added:j.added, moved:j.moved, same:j.same, photo, mnos:items.map(x=>x.mno)};
         } else if (data){
           const j = await post({action:"photo", tan:st.tan, name, dan, memo:[O.how, O.memo].filter(Boolean).join("　"), data});
-          r = {tan:st.tan, name, dan, added:1, moved:0, photo:j.photo, mnos:[]};
+          r = {tan:st.tan, name:spot ? "" : name, label:spot, dan, added:1, moved:0, photo:j.photo, mnos:[]};
         } else throw new Error("マシンNoも写真もありません");
-        sOK(); vib(100); say(`${name ? san(name) : st.tan}の棚に置きました`);
+        sOK(); vib(100); say(spot ? `${spot}に置きました` : `${name ? san(name) : st.tan}の棚に置きました`);
         msg(`✓ ${esc(where())} に置きました` + (r.mnos.length ? `（${esc(r.mnos.join("、"))}）` : "（写真で記録）"), "ok");
         st.busy = false; go.textContent = "✓ 置きました";
         if (O.onDone) try{ O.onDone(r); }catch(e){}
@@ -288,5 +313,5 @@
     if (O.tan){ setTan(O.tan, true); showTap("📷 違う棚のときは、タップして読み直す<small>いま読んだ棚：" + esc(tanOf(O.tan)) + "</small>"); } else startCam();
     return {close};
   }
-  window.TanaOku = {open, isShelf: looksTan, shelfOf: tanOf};
+  window.TanaOku = {open, isShelf: looksTan, shelfOf: tanOf, shelfLabel: spotLabel};
 })();
