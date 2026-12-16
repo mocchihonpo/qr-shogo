@@ -656,12 +656,15 @@ $("dayChips").onclick = e => { const b = e.target.closest("button[data-day]"); i
 /* ---- 会社の移送リスト（PDF）：翌日出荷予定フォルダの「移送リスト_(261210)…pdf」 ---- */
 let ISO = load("iso.pdf", {});           // 移送日(YYYYMMDD) → {name, rows, at, fileAt, saved}
 let ISODAY = load("iso.isoday", "latest");
+let DONE = load("iso.done", {});         // 消えた案内のチェックを残す {マシンNo: [チェックした日, 送った?1:0]}
+const keepDone = c => { for (const x of c.items||[]){ const k = mbase(x.code) || norm(x.code); DONE[k] = [gotDay(x) || ymdNum(new Date(c.at)), c.sent ? 1 : 0]; } save("iso.done", DONE); };
 let MAN = load("iso.man", {});           // マシンNoの無い行を手でチェックした印 {"日|行": 時刻}
 const isoDays = () => Object.keys(ISO).sort().reverse();
 const usePdf = () => SCOPE === "iso" && isoDays().length > 0;
 const isoWant = () => (ISODAY !== "latest" && ISO[ISODAY]) ? ISODAY : isoDays()[0];
 function isoRowsAll(){ return isoDays().flatMap(d => (ISO[d].rows||[]).map((r,i) => Object.assign({}, r, {"移送日":d, _i:i}))); }
 function gotMap(){ const got = new Map(), sent = new Set();
+  for (const k in DONE){ got.set(k, DONE[k][0]); if (DONE[k][1]) sent.add(k); }
   for (const c of CARDS.values()) for (const x of c.items){ const k = mbase(x.code) || norm(x.code); got.set(k, gotDay(x) || ymdNum(new Date(c.at))); if (c.sent) sent.add(k); }
   return {got, sent}; }
 function renderIsoPdf(){
@@ -988,7 +991,7 @@ $("clearSent").onclick = ()=>{
   const s = [...CARDS.values()].filter(c=>c.sent && c.placed);
   if (!s.length) return setMsg("棚に置いて送った案内はありません（棚に置いていない案内は消しません）");
   if (!confirm(`送った案内 ${s.length}件をこの携帯から消します`)) return;
-  s.forEach(c=>{ CARDS.delete(c.id); dbDel(c.id); }); render(); setMsg(`${s.length}件消しました`, "ok");
+  s.forEach(c=>{ keepDone(c); CARDS.delete(c.id); dbDel(c.id); }); render(); setMsg(`${s.length}件消しました`, "ok");
 };
 
 (async ()=>{
@@ -998,7 +1001,7 @@ $("clearSent").onclick = ()=>{
   db = await openDB();
   const now = Date.now();
   for (const c of await dbAll()){
-    if (c.sent && c.placed && now - Math.max(c.sent.at, c.placed.at) > KEEP_MS){ dbDel(c.id); continue; }   // 棚に置いて送ったものだけ、2日で消す
+    if (c.sent && c.placed && now - Math.max(c.sent.at, c.placed.at) > KEEP_MS){ keepDone(c); dbDel(c.id); continue; }   // 棚に置いて送ったものだけ、2日で消す
     c.photos = c.photos || []; c.items = c.items || [];
     CARDS.set(c.id, c);
   }
