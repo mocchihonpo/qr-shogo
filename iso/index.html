@@ -163,6 +163,8 @@ nav button.on{background:var(--accent);color:var(--accent-fg)}
   <section class="view" id="v-list" hidden>
     <div class="scope" role="group" aria-label="照合する品物"><button data-sc="iso">移送</button><button data-sc="tonami">トナミ便</button><button data-sc="hokan">保管</button><button data-sc="all">全部</button></div>
     <div class="row"><button id="isoReload" style="background:var(--accent);color:var(--accent-fg);border-color:var(--accent)">📄 移送リスト（PDF）を読み込む</button><label class="pick">PDFを選ぶ<input type="file" id="isoFile" accept="application/pdf,.pdf"></label></div>
+    <div class="row"><label class="pick">📷 新庄の写真（JPEG）を突き合わせる<input type="file" id="shinjoFile" accept="image/*"></label></div>
+    <div id="shinjoOut" class="note" hidden></div>
     <p class="note" id="isoInfo"></p>
     <div class="days" id="dayChips" role="group" aria-label="移送リストの日"></div>
     <p class="note" id="listInfo"></p>
@@ -213,6 +215,7 @@ nav button.on{background:var(--accent);color:var(--accent-fg)}
 
 <script src="../common/tana-oku.js"></script>
 <script src="../common/iso-pdf.js"></script>
+<script src="../common/shinjo-photo.js"></script>
 <script>
 const $ = id => document.getElementById(id);
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
@@ -725,6 +728,56 @@ async function loadIsoPdfs(quiet){
   renderBadge(); renderList();
 }
 $("isoReload").onclick = () => loadIsoPdfs(false);
+/* ---- 新庄倉庫から届く配送リストの写真（JPEG）と、アプリのチェックを突き合わせる ----
+   写真の✓（新庄が送った印）と、この携帯のチェック（届いた）を、行の並び順で比べて、食い違いだけを一覧にします。
+   写真が横向きでも、向きは自動で直して読みます。マシンNoの文字は読まず、移送リスト（PDF）と同じ並びである前提です。 */
+$("shinjoFile").onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ""; if (!f) return;
+  const out = $("shinjoOut"); out.hidden = false; out.textContent = "写真を読んでいます…";
+  try{
+    const day = isoWant(), F = ISO[day];
+    if (!F) throw new Error("先に移送リスト（PDF）を読み込んでください");
+    const r = await ShinjoPhoto.read(f);
+    if (!r || r.found < 3) throw new Error(r && r.error ? r.error : "表の行を読み取れませんでした。写真を撮り直すか、表が大きく写るようにしてください");
+    const struck = r.rows.filter(x => x.struck).length;
+    const use = r.rows.filter(x => !x.struck);          // 赤い線を引いた行（ダブリ）は数えない
+    const list = F.rows, {got} = gotMap();
+    const lines = [];
+    let note = `写真から ${r.found} 行を読みました${struck ? `（赤い線の行 ${struck} 行は数えません）` : ""}。移送リスト ${dayTxt(day)} は ${list.length} 行です。`;
+    if (use.length !== list.length){
+      note += `行の数が合いません。数え違い・読み違いの可能性があるので、下は参考です。`;
+    }
+    const n = Math.min(use.length, list.length);
+    const A = [], B = [];
+    for (let i = 0; i < n; i++){
+      const row = list[i], k = row["マシンNo"] ? (mbase(row["マシンNo"]) || norm(row["マシンNo"])) : "";
+      const app = k ? got.has(k) : !!MAN[day + "|" + i];
+      const sh = use[i].check;
+      const label = `${row["マシンNo"] || "（マシンNoなし）"}　${row["形名コード"] || row["標準品"] || ""}　${row["得意先名"] || ""}`.trim();
+      if (sh && !app) A.push(label);
+      if (!sh && app) B.push(label);
+    }
+    const nSh = use.slice(0, n).filter(x => x.check).length;
+    let html = `<p>${esc(note)}</p><p>新庄の✓：<b>${nSh}</b>件　この携帯のチェック：<b>${list.slice(0, n).filter((row,i) => { const k = row["マシンNo"] ? (mbase(row["マシンNo"]) || norm(row["マシンNo"])) : ""; return k ? got.has(k) : !!MAN[day+"|"+i]; }).length}</b>件</p>`;
+    html += A.length ? `<p><b>新庄は✓なのに、まだチェックが無い（${A.length}件）</b>　届いていないか、チェック忘れ</p><ul>${A.map(x=>`<li>${esc(x)}</li>`).join("")}</ul>` : `<p>新庄は✓なのに、こちらが未チェック：<b>なし</b></p>`;
+    html += B.length ? `<p><b>こちらはチェック済みなのに、新庄の✓が無い（${B.length}件）</b>　写真に付け足す分</p><ul>${B.map(x=>`<li>${esc(x)}</li>`).join("")}</ul>` : `<p>こちらはチェック済みで新庄の✓が無い：<b>なし</b></p>`;
+    // 行ごとの比べ表（食い違いの行は色を付ける）
+    const mark = v => v ? "✓" : "－";
+    const trs = [];
+    for (let i = 0; i < n; i++){
+      const row = list[i], k = row["マシンNo"] ? (mbase(row["マシンNo"]) || norm(row["マシンNo"])) : "";
+      const app = k ? got.has(k) : !!MAN[day + "|" + i], sh = use[i].check, diff = sh !== app;
+      trs.push(`<tr style="${diff ? "background:#fde8e6;font-weight:700" : ""}"><td>${i+1}</td><td>${esc(row["マシンNo"] || "（なし）")}<br><small>${esc((row["形名コード"] || row["標準品"] || "") + " " + (row["得意先名"] || ""))}</small></td><td style="text-align:center">${mark(sh)}</td><td style="text-align:center">${mark(app)}</td><td>${diff ? (sh ? "未チェック" : "新庄✓なし") : ""}</td></tr>`);
+    }
+    html += `<table style="width:100%;border-collapse:collapse;font-size:13px"><thead><tr><th>#</th><th>品物</th><th>新庄</th><th>こちら</th><th></th></tr></thead><tbody>${trs.join("")}</tbody></table>`;
+    out.innerHTML = html;
+    lines.push(...A.map(x=>"【新庄✓・未チェック】"+x), ...B.map(x=>"【写真に付け足し】"+x));
+    if (lines.length){ const b = document.createElement("button"); b.textContent = "食い違いの一覧をコピー"; b.onclick = () => { try{ navigator.clipboard.writeText(lines.join("\n")); showMsg("コピーしました", "ok"); }catch(_){ showMsg("コピーできませんでした", "err"); } }; out.appendChild(b); }
+  }catch(err){
+    out.textContent = "写真を読めませんでした：" + (err.message || err);
+  }
+};
+
 $("isoFile").onchange = async e => {
   const f = e.target.files[0]; e.target.value = ""; if (!f) return;
   try{
