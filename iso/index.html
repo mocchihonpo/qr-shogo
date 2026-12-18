@@ -166,6 +166,8 @@ nav button.on{background:var(--accent);color:var(--accent-fg)}
     <p class="note" id="isoInfo"></p>
     <div class="days" id="dayChips" role="group" aria-label="移送リストの日"></div>
     <p class="note" id="listInfo"></p>
+    <div class="row" id="allRow" hidden><button type="button" id="allOn" style="background:var(--accent);color:var(--accent-fg);border-color:var(--accent)">✓ 全部にチェック</button><button type="button" id="allOff">全部のチェックを外す</button></div>
+    <p class="note" id="allMsg" hidden></p>
     <div class="sum"><div><span class="scName">移送</span><b id="nAll">0</b></div><div>届いた<b id="nGot">0</b></div><div>案内した<b id="nSent">0</b></div><div>まだ来ない<b id="nLeft">0</b></div></div>
     <p class="note">届いた品物は、左の□をタップしてチェック。チェックした品物は「読む・送る」の送る案内に入ります（もう一度タップで外せます）。チェックした品物は薄くなって下に回り、翌日からは一覧に出なくなります。一覧に無い品物・分からない品物だけ、写真で読んでください。</p>
     <ul class="list" id="isoList"></ul>
@@ -589,7 +591,7 @@ let SHOWOLD = false;   // 前の日に届いた分も一覧に出すか
 let LISTDAY = load("iso.listday", "latest");   // "latest"＝いちばん新しい出荷リストの日だけ／"all"／日付
 const dayOf = r => String(r["出荷日"]||"").replace(/\.0$/,"");
 const dayTxt = d => d.length === 8 ? `${+d.slice(4,6)}/${+d.slice(6,8)}` : d;
-function renderList(){ if (usePdf()) return renderIsoPdf(); renderListShukka(); }
+function renderList(){ if (usePdf()) return renderIsoPdf(); $("allRow").hidden = true; $("allMsg").hidden = true; renderListShukka(); }
 function renderListShukka(){
   $("isoInfo").textContent = SCOPE === "iso" ? "移送リストのPDFがまだ読み込まれていないので、出荷リストの「移送」の行で出しています。" : "";
   const allIso = (DATA.shukka||[]).filter(inScope);
@@ -672,6 +674,7 @@ function renderIsoPdf(){
   $("dayChips").innerHTML = days.map((d,i)=>`<button data-day="${i===0?"latest":d}" class="${d===want ? "on" : ""}">${i===0 ? "最新 " : ""}${dayTxt(d)}（${ISO[d].rows.length}）</button>`).join("");
   $("isoInfo").textContent = `会社の移送リスト ${dayTxt(want)}着の分（${F.name}）　読み込み ${new Date(F.at).toLocaleString("ja-JP",{month:"numeric",day:"numeric",hour:"2-digit",minute:"2-digit"})}`;
   $("listInfo").textContent = "マシンNoのある品物は、読むか□を押すとチェックが付き、送る案内に入ります。マシンNoの無い品物は、行を押すとチェックできます。";
+  $("allRow").hidden = false;
   const {got, sent} = gotMap();
   const rows = F.rows.map((r,i)=>{ const k = r["マシンNo"] ? (mbase(r["マシンNo"]) || norm(r["マシンNo"])) : ""; const mk = want + "|" + i;
     return {r, i, k, g: k ? got.has(k) : !!MAN[mk], man: !k, s2: k && sent.has(k), mk}; });
@@ -684,6 +687,36 @@ function renderIsoPdf(){
     return `<li class="${x.g ? "done" : ""}"${x.man ? ` data-man="${esc(x.mk)}" style="cursor:pointer"` : ""}>${ck}<span style="min-width:0;flex:1"><span class="m">${esc(r["マシンNo"] || "マシンNoなし")}</span>　${esc(r["形名"]||"")} ×${esc(r["数量"])}${other}${x.g ? `<span class="tag">${x.man ? "手でチェック" : x.s2 ? "案内済" : "届いた"}</span>` : ""}<div class="s">${esc([whoLine(tanN(r["担当者"])), r["得意先名"], r["仕分処理"], r["運送会社"], r["特殊仕様"]].filter(Boolean).join("　"))}${x.man && !x.g ? "　（押すとチェック）" : ""}</div></span></li>`;
   }).join("") || `<li class="note">この日の移送リストに品物はありません</li>`;
 }
+/* ---- 全部にチェック／全部外す（移送リスト PDF の、いま見ている日） ---- */
+$("allOn").onclick = () => {
+  if (!usePdf()) return;
+  const d = isoWant(), F = ISO[d]; let n = 0; const {got} = gotMap();
+  QUIET = true;
+  try{
+    F.rows.forEach((r,i)=>{
+      if (r["マシンNo"]){ if (!got.has(mbase(r["マシンNo"]) || norm(r["マシンNo"]))){ lastCode = ""; handle(r["マシンNo"], false, "check"); n++; } }
+      else if (!MAN[d+"|"+i]){ MAN[d+"|"+i] = Date.now(); n++; }
+    });
+  } finally { QUIET = false; }
+  save("iso.man", MAN); renderList(); beep("ok"); vib(80);
+  allSay(n ? `${n}件にチェックを付けました。来ていない品物は、□をタップして外してください` : "もう全部チェック済みです");
+};
+const allSay = t => { const m = $("allMsg"); m.hidden = false; m.textContent = t; };
+let offAt = 0;
+$("allOff").onclick = () => {
+  if (!usePdf()) return;
+  if (Date.now() - offAt > 4000){ offAt = Date.now(); allSay("もう一度押すと、送っていない品物のチェックを全部外します"); return; }
+  offAt = 0;
+  const d = isoWant(), F = ISO[d], ks = new Set(F.rows.filter(r=>r["マシンNo"]).map(r=>mbase(r["マシンNo"]) || norm(r["マシンNo"])));
+  let n = 0;
+  for (const c of [...CARDS.values()]){
+    if (c.sent) continue;
+    const keep = c.items.filter(x => !ks.has(mbase(x.code) || norm(x.code)));
+    if (keep.length !== c.items.length){ n += c.items.length - keep.length; c.items = keep; afterEdit(c); }
+  }
+  F.rows.forEach((r,i)=>{ if (!r["マシンNo"] && MAN[d+"|"+i]){ delete MAN[d+"|"+i]; n++; } });
+  save("iso.man", MAN); renderList(); allSay(`${n}件のチェックを外しました（送った分は外せません）`);
+};
 $("isoList").addEventListener("click", e => {
   const li = e.target.closest("li[data-man]"); if (!li || !usePdf()) return;
   const k = li.dataset.man; if (MAN[k]) delete MAN[k]; else MAN[k] = Date.now();
@@ -786,7 +819,8 @@ function audio(){ if (!ac){ const C = window.AudioContext || window.webkitAudioC
 function tone(f, st, d, type="sine", vol=.3){ const a = audio(); if (!a) return; const o = a.createOscillator(), g = a.createGain(); o.type = type; o.frequency.value = f; g.gain.setValueAtTime(vol, a.currentTime+st); g.gain.exponentialRampToValueAtTime(.001, a.currentTime+st+d); o.connect(g).connect(a.destination); o.start(a.currentTime+st); o.stop(a.currentTime+st+d+.02); }
 /* ---- 音声案内（携帯の読み上げ機能。電波がなくても使える） ---- */
 let VOICE = load("iso.voice", true);
-function say(text){
+let QUIET = false;
+function say(text){ if (QUIET) return;
   if (!VOICE || !("speechSynthesis" in window)) return;
   try{
     speechSynthesis.cancel();
@@ -804,8 +838,8 @@ function leftCount(){
   const want = LISTDAY === "latest" ? allDays[0] : LISTDAY;
   return (DATA.shukka||[]).filter(inScope).filter(r => LISTDAY === "all" || dayOf(r) === want).filter(r => !got.has(mbase(r["マシンNo"]) || norm(r["マシンNo"]))).length;
 }
-function beep(k){ if (k==="ok"){ tone(1320,0,.12); tone(1760,.12,.18); } else if (k==="dup"){ tone(880,0,.15,"triangle"); } else { tone(220,0,.35,"square",.2); } }
-const vib = p => { try{ navigator.vibrate && navigator.vibrate(p); }catch(e){} };
+function beep(k){ if (QUIET) return; if (k==="ok"){ tone(1320,0,.12); tone(1760,.12,.18); } else if (k==="dup"){ tone(880,0,.15,"triangle"); } else { tone(220,0,.35,"square",.2); } }
+const vib = p => { if (QUIET) return; try{ navigator.vibrate && navigator.vibrate(p); }catch(e){} };
 
 /* ---- QR・バーコード ---- */
 let detector = null;
