@@ -47,7 +47,7 @@ main{flex:1;min-height:0;overflow-y:auto;display:flex;flex-direction:column;padd
 .status.flash{animation:fl .3s ease-out}
 @keyframes fl{from{transform:scale(1.04)}to{transform:scale(1)}}
 .reglist{display:flex;gap:6px;overflow-x:auto;padding-bottom:2px;min-height:44px;align-items:center}
-.chip{flex:0 0 auto;display:flex;align-items:center;gap:6px;padding:4px 6px 4px 4px;border-radius:10px;background:var(--panel);border:1.5px solid var(--line);font-size:13px;max-width:75%}
+.chip{flex:0 0 auto;display:flex;align-items:center;gap:6px;padding:4px 6px 4px 4px;border-radius:10px;background:var(--panel);border:1.5px solid var(--line);font-size:13px;max-width:92%}
 .chip .n{min-width:52px;height:30px;padding:0 6px;border-radius:7px;font:700 13px var(--f-ui);display:flex;align-items:center;justify-content:center;flex:0 0 auto;white-space:nowrap}
 .chip .c{font-family:var(--f-code);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0;max-width:14em}
 .chip button{min-height:28px;padding:0 8px;font-size:12px;border-radius:7px}
@@ -78,6 +78,8 @@ nav button.on.reg{color:#7fb0ff}
 .bulk{background:var(--panel);border:1.5px solid var(--line);border-radius:12px;padding:10px;display:flex;flex-direction:column;gap:8px}
 .bulk textarea{width:100%;min-height:150px;font:13px var(--f-code);background:#1d1030;color:var(--fg);border:1.5px solid var(--line);border-radius:8px;padding:8px}
 .bulk p{margin:0;font-size:12px;color:var(--muted)}
+.chip .qt{display:flex;align-items:center;gap:3px;font-size:12px;white-space:nowrap}
+.chip .qt input{width:4.2em;min-height:28px;padding:0 4px;font-size:14px;text-align:right;border-radius:6px;border:1.5px solid var(--line)}
 .chip .nm{font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:13em}
 .proj{display:flex;gap:6px;align-items:center;padding:0 max(12px,env(safe-area-inset-right,0px)) 6px max(12px,env(safe-area-inset-left,0px))}
 .proj label{font-size:12px;color:var(--muted);white-space:nowrap}
@@ -138,7 +140,7 @@ h1{color:var(--accent)}
       <div class="reglist" id="reglist"></div>
       <button id="bulkOpen">📋 一覧からまとめて登録</button>
       <div class="bulk" id="bulkBox" hidden>
-        <p>1行に「部品コード,品名」で貼り付けてください（品名は無くても可）。コードの空白は自動で詰めます。</p>
+        <p>1行に「部品コード,品名,数量」で貼り付けてください（品名・数量は無くても可）。コードの空白は自動で詰めます。</p>
         <textarea id="bulkText" placeholder="3240101003,SC-J3ENCBL3M-A1-H"></textarea>
         <button id="bulkSC">SCケーブル15種を入れる</button>
         <div class="row"><button id="bulkGo">まとめて登録</button><button id="bulkClose">閉じる</button></div>
@@ -191,7 +193,7 @@ const PALETTE = [
 ];
 const col = i => PALETTE[i % PALETTE.length];
 const KR = "bcbz-reg-v1", KH = "bcbz-hist-v1", KN = "bcbz-names-v1";
-let reg = [], hist = [], names = {};
+let reg = [], hist = [], names = {}, qtys = {};
 /* ---------- 物件ごとの保存（登録・品名・履歴を物件ごとに分けて覚える） ---------- */
 const KP = "bcbz-projects-v1";
 let store = null;
@@ -207,9 +209,9 @@ if (!store || !Array.isArray(store.list) || !store.list.length){
 }
 let proj = store.list.find(p=>p.id===store.cur) || store.list[0];
 store.cur = proj.id;
-reg = proj.reg||[]; hist = proj.hist||[]; names = proj.names||{};
+reg = proj.reg||[]; hist = proj.hist||[]; names = proj.names||{}; qtys = proj.qtys||{};
 function saveStore(){
-  proj.reg = reg; proj.hist = hist.slice(0,500); proj.names = names; proj.t = Date.now();
+  proj.reg = reg; proj.hist = hist.slice(0,500); proj.names = names; proj.qtys = qtys; proj.t = Date.now();
   try{ localStorage.setItem(KP, JSON.stringify(store)); }catch(e){}
 }
 function saveNames(){ saveStore(); }
@@ -217,6 +219,7 @@ function saveNames(){ saveStore(); }
 const norm = s => String(s||"").replace(/[\s　*]/g,"").toUpperCase();
 const findReg = code => { const k = norm(code); return reg.findIndex(r=>norm(r)===k); };
 const nm = code => names[norm(code)] || "";
+const qt = code => qtys[norm(code)] || "";
 const SC_LIST = `3240101003,SC-J3ENCBL3M-A1-H
 3240001003,SC-J3ENCBL3M-A1-L
 3240101004,SC-J3ENCBL4M-A1-H
@@ -286,9 +289,13 @@ function renderReg(){
   const el = $("reglist");
   if (!reg.length){ el.innerHTML = `<span class="empty">登録はまだありません</span>`; }
   else {
-    el.innerHTML = reg.map((c,i)=>`<div class="chip"><span class="n" style="background:${col(i).bg};color:${col(i).fg}">${i+1} ${col(i).name}</span><span class="c"></span><span class="nm"></span><button data-del="${i}" aria-label="${i+1}番を消す">×</button></div>`).join("");
+    el.innerHTML = reg.map((c,i)=>`<div class="chip"><span class="n" style="background:${col(i).bg};color:${col(i).fg}">${i+1} ${col(i).name}</span><span class="c"></span><span class="nm"></span><label class="qt">数量<input type="number" inputmode="numeric" min="0" data-q="${i}"></label><button data-del="${i}" aria-label="${i+1}番を消す">×</button></div>`).join("");
     el.querySelectorAll(".chip .c").forEach((n,i)=> n.textContent = reg[i]);
     el.querySelectorAll(".chip .nm").forEach((n,i)=> n.textContent = nm(reg[i]));
+    el.querySelectorAll(".chip input[data-q]").forEach(inp=>{
+      const i = +inp.dataset.q; inp.value = qt(reg[i]);
+      inp.onchange = ()=>{ const k = norm(reg[i]), v = inp.value.trim(); if (v==="") delete qtys[k]; else qtys[k] = v; saveStore(); };
+    });
   }
   $("cReg").textContent = reg.length;
   $("toCompare").hidden = !reg.length;
@@ -524,7 +531,7 @@ $("resetBtn").onclick = ()=>{
 $("resetNo").onclick = ()=> $("resetConfirm").hidden = true;
 $("resetYes").onclick = ()=>{
   if (tab==="hist"){ hist = []; saveHist(); renderHist(); }
-  else { reg = []; names = {}; saveReg(); saveNames(); renderReg(); lastCode = ""; if (tab!=="reg") setTab("reg"); if (running) idleStatus(); else status("var(--idle)","#fff","登録を消しました","カメラ画面をタップして始めてください"); }
+  else { reg = []; names = {}; qtys = {}; saveReg(); saveNames(); renderReg(); lastCode = ""; if (tab!=="reg") setTab("reg"); if (running) idleStatus(); else status("var(--idle)","#fff","登録を消しました","カメラ画面をタップして始めてください"); }
   $("resetConfirm").hidden = true;
 };
 /* ---------- 一覧からまとめて登録 ---------- */
@@ -538,6 +545,7 @@ $("bulkGo").onclick = ()=>{
     const code = norm(p[0]);
     if (!code || !/[0-9]/.test(code)) return;          // 見出し行・空行は飛ばす
     if (p[1]) names[code] = p[1];
+    if (p[2] && /^\d+$/.test(p[2])) qtys[code] = p[2];
     if (findReg(code) >= 0){ dup++; return; }
     reg.push(code); add++;
   });
@@ -571,7 +579,7 @@ function switchProj(id, msg){
   saveStore();
   proj = store.list.find(p=>p.id===id) || store.list[0];
   store.cur = proj.id;
-  reg = proj.reg||[]; hist = proj.hist||[]; names = proj.names||{};
+  reg = proj.reg||[]; hist = proj.hist||[]; names = proj.names||{}; qtys = proj.qtys||{};
   saveStore(); renderProj(); renderReg(); lastCode = ""; pend = "";
   setTab(reg.length ? tab : "reg");
   if (tab==="hist") renderHist();
